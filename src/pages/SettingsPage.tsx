@@ -463,7 +463,7 @@ export default function SettingsPage() {
       json = await file.text()
       info = describeBackup(json)
     } catch (err) {
-      setBackupMsg(failMsg(`無法還原：${err instanceof Error ? err.message : String(err)}`))
+      setBackupMsg(failMsg(`無法還原：${errorText(err)}`))
       return
     }
     const when = info.exportedAt === null ? '' : `備份時間：${new Date(info.exportedAt).toLocaleString('zh-TW', { dateStyle: 'medium', timeStyle: 'short' })}\n`
@@ -490,7 +490,7 @@ export default function SettingsPage() {
         setBackupMsg(syncedMsg(r2, '還原完成，雲端和其他裝置也會變回備份時的樣子'))
       }
     } catch (err) {
-      setBackupMsg(failMsg(`還原失敗：${err instanceof Error ? err.message : String(err)}`))
+      setBackupMsg(failMsg(`還原失敗：${errorText(err)}`))
     }
   })
 

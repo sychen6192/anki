@@ -22,8 +22,18 @@ export const EXAMPLE_TRANSLATION_ALIASES = [
   'exampletranslation', 'sentencetranslation', 'examplemeaning', 'sentencemeaning', 'exampleenglish', 'sentenceenglish', 'examplechinese', 'sentencechinese',
 ]
 
-/** 欄位名稱比對用:不分大小寫,空白、底線、連字號不算("Example Sentence" = "example_sentence") */
-export const normalizeHeader = (h: string): string => h.trim().toLowerCase().replace(/[\s_-]/g, '')
+/**
+ * 整個名稱就是這幾個字才算的別名。上面那些 apkg 還會拿去比「名稱裡有沒有」(Vocabulary-Furigana),
+ * 這些太短、太常見,那樣比會認錯:「日文例句」不是單字,Anki 牌組的「發音檔」是音檔
+ */
+export const WHOLE_NAMES = {
+  expression: ['日文', '日語', '日语', '日本語', '日文單字', '日語單字', '日文漢字', '生字', '詞彙', '词汇', '單詞', '单词', '言葉', 'ことば', 'japanese'],
+  reading: ['読み方', 'よみかた', '読みがな', '読み仮名', 'かな', '仮名', 'ひらがな', '平仮名', '平假名', '發音', '发音', '発音', '讀法', '唸法'],
+  meaning: ['中文意思', '中文解釋', '解釋', '解释', '釋義', '释义', '中譯', '中译', '中国語', '中國語', '中国語訳', 'chinese', 'meanings'],
+}
+
+/** 欄位名稱比對用:不分大小寫,空白、底線、連字號、冒號不算("Example Sentence" = "example_sentence") */
+export const normalizeHeader = (h: string): string => h.trim().toLowerCase().replace(/[\s_:：-]/g, '')
 
 export function parseCsv(text: string): string[][] {
   // greedy:只有逗號或空白的列(Excel 常在表格下面留一堆「,,」)也不算一列,
@@ -41,16 +51,20 @@ export function parseCsv(text: string): string[][] {
 }
 
 export function autoMapHeaders(headers: string[]): CsvMapping | null {
-  const norm = headers.map(normalizeHeader)
-  const find = (aliases: string[]) => {
-    const i = norm.findIndex((h) => aliases.includes(h))
-    return i === -1 ? null : i
+  // 帶括號的先整個比(「例句（中文）」是翻譯),對不到再拿掉括號裡的補充(「讀音（假名）」就是讀音)
+  const whole = headers.map((h) => normalizeHeader(h.replace(/[()（）]/g, '')))
+  const bare = headers.map((h) => normalizeHeader(h.replace(/[(（][^)）]*[)）]/g, '')))
+  const find = (aliases: string[], wholeNames: string[] = []) => {
+    const named = (h: string) => aliases.includes(h) || wholeNames.includes(h)
+    const i = whole.findIndex(named)
+    const j = i === -1 ? bare.findIndex(named) : i
+    return j === -1 ? null : j
   }
-  const expression = find(EXPRESSION_ALIASES)
-  const meaning = find(MEANING_ALIASES)
+  const expression = find(EXPRESSION_ALIASES, WHOLE_NAMES.expression)
+  const meaning = find(MEANING_ALIASES, WHOLE_NAMES.meaning)
   if (expression === null || meaning === null) return null
   return {
-    expression, reading: find(READING_ALIASES), meaning, accent: find(ACCENT_ALIASES),
+    expression, reading: find(READING_ALIASES, WHOLE_NAMES.reading), meaning, accent: find(ACCENT_ALIASES),
     example: find(EXAMPLE_ALIASES), exampleTranslation: find(EXAMPLE_TRANSLATION_ALIASES),
   }
 }

@@ -71,7 +71,8 @@ export function SummaryView({ result, reveal = true, focusLink = false }: { resu
         </details>
       )}
       <div className="btn-row">
-        <Link to={`/review/${deckId}`} className="btn">開始複習</Link>
+        {/* 取代這一頁:背完按「結束複習」回到匯入之前的地方(首頁、牌組頁),不是回來看已經匯入過的表單 */}
+        <Link to={`/review/${deckId}`} replace className="btn">開始複習</Link>
         <Link to={`/deck/${deckId}`} className="btn secondary">查看牌組</Link>
       </div>
     </div>

@@ -1,0 +1,55 @@
+import AxeBuilder from '@axe-core/playwright'
+import type { Page } from '@playwright/test'
+import { addTemplate, expect, rate, test } from './app'
+
+/** 自動檢查得到的無障礙問題(對比不足、按鈕沒有名字、標題層級…);抓得到的只有一部分,不代表全部沒問題 */
+async function checkA11y(page: Page): Promise<void> {
+  // 等淡入做完:淡到一半的字對比不足,會被當成問題
+  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))))
+  const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'best-practice']).analyze()
+  expect(violations.map((v) => `${page.url()} ${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ')}`)).toEqual([])
+}
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test.describe(colorScheme === 'light' ? '淺色' : '深色', () => {
+    test.use({ colorScheme })
+
+    test('還沒有資料時的每一頁', async ({ app }) => {
+      const page = await app.open()
+      for (const [path, heading] of [
+        ['/', '牌組'], ['/stats', '統計'], ['/settings', '設定'], ['/guide', '使用說明'], ['/import?mode=templates', '從範本加入'],
+        ['/import?mode=csv', '匯入 CSV'], ['/import?mode=apkg', '匯入 Anki 牌組'], ['/import?mode=share', '貼上分享連結'],
+        ['/privacy', '隱私權政策'], ['/terms', '使用條款'], ['/licenses', '授權與資料來源'], ['/nope', '找不到這個頁面'],
+      ]) {
+        await page.goto(path)
+        await expect(page.getByRole('heading', { level: 1 }).first()).toContainText(heading)
+        await checkA11y(page)
+      }
+    })
+
+    test('有資料時:首頁、牌組、編輯、複習、統計', async ({ app }) => {
+      const page = await app.open()
+      await addTemplate(page, '家人與稱呼')
+      await checkA11y(page)
+      await page.getByRole('button', { name: /^家族/ }).click()
+      await expect(page.getByRole('dialog', { name: '編輯卡片' })).toBeVisible()
+      await checkA11y(page)
+      await page.getByRole('button', { name: '取消' }).click()
+      await page.getByRole('link', { name: '開始複習' }).click()
+      await rate(page, '困難')
+      await checkA11y(page)
+      await expect(async () => {
+        await page.getByRole('button', { name: '顯示答案' }).click({ timeout: 500 })
+        await expect(page.getByRole('button', { name: /^普通/ })).toBeVisible({ timeout: 300 })
+      }).toPass()
+      await checkA11y(page)
+      await page.getByRole('button', { name: '結束複習' }).click()
+      await page.goto('/')
+      await expect(page.getByText('我的牌組')).toBeVisible()
+      await checkA11y(page)
+      await page.goto('/stats')
+      await expect(page.getByRole('heading', { name: '每天複習量' })).toBeVisible()
+      await checkA11y(page)
+    })
+  })
+}

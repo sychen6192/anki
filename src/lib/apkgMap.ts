@@ -1,7 +1,7 @@
 import type { ApkgNote } from './apkg'
 import {
   ACCENT_ALIASES, EXAMPLE_ALIASES, EXAMPLE_TRANSLATION_ALIASES, EXPRESSION_ALIASES, joinExample, MEANING_ALIASES, normalizeHeader,
-  READING_ALIASES, usableRow, type ParsedRow,
+  READING_ALIASES, usableRow, WHOLE_NAMES, type ParsedRow,
 } from './csv'
 import { ankiLines, splitFurigana, stripAnkiHtml } from './ankiText'
 import { isValidAccent, normalizeAccent } from './accent'
@@ -29,14 +29,15 @@ export function autoMapFields(fieldNames: string[]): ApkgMapping {
   // 有另外的單字欄又有 Expression 時就照這樣分,不然匯進來的「單字」會是一整句
   const wordField = at((n) => WORD.test(n) && ![MEDIA, TRANSLATION, READING, SENTENCE].some((re) => re.test(n)))
   const sentenceDeck = wordField !== null && norm.includes('expression')
-  const find = (aliases: string[]): number | null => {
+  const find = (aliases: string[], wholeNames: string[] = []): number | null => {
     const named = (n: string) => aliases.some((a) => n.includes(a)) && !MEDIA.test(n) && !SENTENCE.test(n)
     // 共享牌組常見 "Vocabulary-Furigana"、"Meaning (Chinese)" 這類複合名稱;例句自己的讀音、翻譯不算
-    return (sentenceDeck ? at((n) => WORD.test(n) && named(n)) : null) ?? at((n) => aliases.includes(n)) ?? at(named)
+    return (sentenceDeck ? at((n) => WORD.test(n) && named(n)) : null)
+      ?? at((n) => aliases.includes(n)) ?? at((n) => wholeNames.includes(n)) ?? at(named)
   }
-  const expression = sentenceDeck ? wordField : find(EXPRESSION_ALIASES)
-  const reading = find(READING_ALIASES)
-  const meaning = find(MEANING_ALIASES)
+  const expression = sentenceDeck ? wordField : find(EXPRESSION_ALIASES, WHOLE_NAMES.expression)
+  const reading = find(READING_ALIASES, WHOLE_NAMES.reading)
+  const meaning = find(MEANING_ALIASES, WHOLE_NAMES.meaning)
   const wide = fieldNames.length > 2
   return {
     expression: expression ?? 0,

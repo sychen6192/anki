@@ -700,6 +700,8 @@ export default function Review() {
   return (
     <div className={`review-screen${newbie ? ' with-hint' : ''}`}>
       <p className="visually-hidden" aria-live="polite">{announcement}</p>
+      {/* 畫面上不放標題(空間留給卡片),讀螢幕用標題找位置時要有一個 */}
+      <h1 className="visually-hidden">複習</h1>
       <header className="review-bar">
         <button className="icon-btn" aria-label="結束複習" title="結束複習（Esc）" onClick={exit}><CloseIcon /></button>
         {/* 點進度條捲回頂端(卡片很長時;iPhone 點狀態列在內層捲動不管用) */}

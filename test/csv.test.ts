@@ -44,6 +44,20 @@ describe('autoMapHeaders', () => {
     expect(autoMapHeaders(['Word', 'Meaning', 'Example Sentence', 'sentence_translation']))
       .toEqual({ expression: 0, reading: null, meaning: 1, accent: null, example: 2, exampleTranslation: 3 })
   })
+  it('認得台灣、日本常見的寫法:日文/読み方/中文意思', () => {
+    expect(autoMapHeaders(['日文', '假名', '中文'])).toEqual({ expression: 0, reading: 1, meaning: 2, accent: null, ...NO_EXAMPLE })
+    expect(autoMapHeaders(['日本語', '読み方', '中国語'])).toEqual({ expression: 0, reading: 1, meaning: 2, accent: null, ...NO_EXAMPLE })
+    expect(autoMapHeaders(['No.', '單字：', '讀音：', '中文意思：'])).toEqual({ expression: 1, reading: 2, meaning: 3, accent: null, ...NO_EXAMPLE })
+  })
+  it('括號裡的補充不影響;「例句（中文）」是例句的翻譯,不是例句', () => {
+    expect(autoMapHeaders(['單字（日文）', '讀音(假名)', '意思（中文）', '例句（日文）', '例句（中文）']))
+      .toEqual({ expression: 0, reading: 1, meaning: 2, accent: null, example: 3, exampleTranslation: 4 })
+  })
+  it('第一列是資料時不會被當成表頭', () => {
+    for (const row of [['日本語', 'にほんご', '日文'], ['言葉', 'ことば', '詞語'], ['意味', 'いみ', '意思'], ['発音', 'はつおん', '發音']]) {
+      expect(autoMapHeaders(row)).toBeNull()
+    }
+  })
   it('認得語彙/訳 這類 apkg 常見表頭', () => {
     expect(autoMapHeaders(['語彙', 'よみ', '訳'])).toEqual({ expression: 0, reading: 1, meaning: 2, accent: null, ...NO_EXAMPLE })
   })

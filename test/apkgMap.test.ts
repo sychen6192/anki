@@ -21,6 +21,11 @@ describe('autoMapFields', () => {
       .toEqual({ expression: 0, reading: null, meaning: 2, accent: 1, ...NO_EXAMPLE })
   })
 
+  it('台灣常見的欄位名;「日文例句」不會被當成單字', () => {
+    expect(autoMapFields(['日文例句', '日文', '讀法', '中文解釋']))
+      .toEqual({ expression: 1, reading: 2, meaning: 3, accent: null, example: 0, exampleTranslation: null })
+  })
+
   it('複合欄位名以部分比對命中', () => {
     expect(autoMapFields(['Vocabulary-Kanji', 'Vocabulary-Furigana', 'Meaning (Chinese)']))
       .toEqual({ expression: 0, reading: 1, meaning: 2, accent: null, ...NO_EXAMPLE })
