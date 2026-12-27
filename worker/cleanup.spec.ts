@@ -25,18 +25,21 @@ describe('每天的清理', () => {
   it('刪除超過 30 天的牌組與字清掉文字內容,刪除標記和時間照舊;其他的不動', async () => {
     const old = { deleted: 1, updated_at: now - 31 * DAY }
     const recent = { deleted: 1, updated_at: now - 29 * DAY }
+    const whole = { deleted: 2, updated_at: now - 31 * DAY } // 整副刪掉的牌組,和跟著它刪的字
     await push({
-      decks: [deck('live', { updated_at: now - 90 * DAY }), deck('old', old), deck('recent', recent)],
-      notes: [note('alive', { updated_at: now - 90 * DAY }), note('n-old', old), note('n-recent', recent)],
+      decks: [deck('live', { updated_at: now - 90 * DAY }), deck('old', old), deck('recent', recent), deck('whole', whole)],
+      notes: [note('alive', { updated_at: now - 90 * DAY }), note('n-old', old), note('n-recent', recent), note('n-whole', whole)],
     })
     const before = await pull()
     await cleanup(env.DB, now)
     const after = await pull()
     const byId = (rows: Record<string, unknown>[], id: string) => rows.find((r) => r.id === id)!
-    expect(byId(after.decks, 'old')).toEqual({ ...byId(before.decks, 'old'), name: '' })
-    expect(byId(after.notes, 'n-old')).toEqual({
-      ...byId(before.notes, 'n-old'), expression: '', reading: '', meaning: '', accent: '', example: '',
-    })
+    for (const id of ['old', 'whole']) expect(byId(after.decks, id)).toEqual({ ...byId(before.decks, id), name: '' })
+    for (const id of ['n-old', 'n-whole']) {
+      expect(byId(after.notes, id)).toEqual({
+        ...byId(before.notes, id), expression: '', reading: '', meaning: '', accent: '', example: '',
+      })
+    }
     for (const id of ['live', 'recent']) expect(byId(after.decks, id)).toEqual(byId(before.decks, id))
     for (const id of ['alive', 'n-recent']) expect(byId(after.notes, id)).toEqual(byId(before.notes, id))
   })
@@ -48,12 +51,15 @@ describe('每天的清理', () => {
     expect((await pull()).notes[0]).toMatchObject({ deleted: 0, expression: '猫' })
   })
 
-  it('用索引找,不掃整張表', async () => {
-    for (const [table, col, index] of [['decks', 'name', 'idx_decks_trash'], ['notes', 'expression', 'idx_notes_trash']]) {
-      const plan = await env.DB.prepare(
-        `EXPLAIN QUERY PLAN UPDATE ${table} SET ${col} = '' WHERE deleted = 1 AND ${col} <> '' AND updated_at < ?`,
-      ).bind(now).all<{ detail: string }>()
-      expect(plan.results.map((r) => r.detail).join('\n')).toContain(index)
+  it('牌組、字、分享都用索引找,不掃整張表', async () => {
+    // 記下真的跑的那幾句:條件和索引的對不上,資料庫就不會用
+    const ran: string[] = []
+    const db = { prepare: (sql: string) => { ran.push(sql); return env.DB.prepare(sql) }, batch: env.DB.batch.bind(env.DB) }
+    await cleanup(db as unknown as D1Database, now)
+    for (const [table, index] of [['decks', 'idx_decks_trash'], ['notes', 'idx_notes_trash'], ['shares', 'idx_shares_created']]) {
+      const sql = ran.find((s) => new RegExp(`^(UPDATE|DELETE FROM) ${table} `).test(s))!
+      const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(now).all<{ detail: string }>()
+      expect(plan.results.map((r) => r.detail).join('\n'), sql).toContain(index)
     }
   })
 

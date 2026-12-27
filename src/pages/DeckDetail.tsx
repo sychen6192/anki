@@ -233,7 +233,7 @@ export default function DeckDetail() {
     setAccentHint('')
     setAccentErr('')
     setRequiredErr(null)
-    setForm({ expression: n.expression, reading: n.reading, meaning: n.meaning, reversed: n.reversed === 1, accent: n.accent, example: n.example })
+    setForm({ expression: n.expression, reading: n.reading, meaning: n.meaning, reversed: n.reversed === 1, accent: n.accent, example: n.example ?? '' })
   }
   const closeNote = () => {
     lookupSeq.current++
@@ -268,7 +268,7 @@ export default function DeckDetail() {
   }
 
   const inWord = (n: NoteRecord) => [n.expression, n.reading, n.meaning].some((s) => s.includes(search))
-  const matchesSearch = (n: NoteRecord) => search === '' || inWord(n) || n.example.includes(search)
+  const matchesSearch = (n: NoteRecord) => search === '' || inWord(n) || (n.example ?? '').includes(search)
   const filtered = sorted.filter((n) =>
     matchesSearch(n) && (status === 'all' || noteStatus(cardsByNote.get(n.id)) === status))
   const shown = filtered.slice(0, visibleCount)
@@ -551,7 +551,7 @@ export default function DeckDetail() {
       setShareMsg(`上傳 ${notes.length} 個字…`)
       const words = notes.length
       const { code, token } = await createShare(deck.name, inAddedOrder(notes).map((n) => ({
-        expression: n.expression, reading: n.reading, meaning: n.meaning, accent: n.accent, example: n.example,
+        expression: n.expression, reading: n.reading, meaning: n.meaning, accent: n.accent, example: n.example ?? '',
       })))
       // 面板關掉了也要記:連結已經在伺服器上,之後才收得回來
       if (token !== '') await rememberShare({ code, token, deckId: deck.id, name: deck.name, words, at: Date.now() })
@@ -654,7 +654,7 @@ export default function DeckDetail() {
     ? [form.expression, form.reading, form.meaning, form.accent, form.example].some((v) => v.trim() !== '')
     : editingNote !== undefined && (
       form.expression !== editingNote.expression || form.reading !== editingNote.reading
-      || form.meaning !== editingNote.meaning || form.accent !== editingNote.accent || form.example !== editingNote.example
+      || form.meaning !== editingNote.meaning || form.accent !== editingNote.accent || form.example !== (editingNote.example ?? '')
       || form.reversed !== (editingNote.reversed === 1) || (moveTo !== null && moveTo !== deck.id))
   // chip 上的數字跟著搜尋走:不然搜尋時「已會 4」點下去可能是空的
   const chipCounts = { all: 0, active: 0, known: 0, paused: 0 }
@@ -801,7 +801,7 @@ export default function DeckDetail() {
                         <span className="note-meaning">{n.meaning}</span>
                       </span>
                       {/* 只有例句裡找到的:把那一句列出來,不然看不出為什麼會出現在結果裡 */}
-                      {search !== '' && !inWord(n) && <ExampleHit example={n.example} search={search} />}
+                      {search !== '' && !inWord(n) && <ExampleHit example={n.example ?? ''} search={search} />}
                     </span>
                     {!selecting && <span className="row-chevron"><ChevronRightIcon /></span>}
                   </button>

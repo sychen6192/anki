@@ -421,6 +421,9 @@ app.post('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
   const stored = await findIds(db, space, check, '=')
   const conflictSets = emptyIdSets()
   const statements: D1PreparedStatement[] = []
+  // 刪掉的牌組最後才寫:底下分好幾批寫進去,別台剛好在中間來拉的話,會看到牌組刪了、字還沒搬到別副,
+  // 整理時就把那些字一起刪掉(客戶端分好幾次推的時候也把它放最後,見 src/lib/sync.ts 的 tagRows)
+  const deadDecks: D1PreparedStatement[] = []
   for (const { t, r } of rowsToWrite) {
     if (t !== 'settings') {
       const id = r.id as string
@@ -445,8 +448,9 @@ app.post('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
         continue
       }
     }
-    statements.push(...buildRowStatements(db, t, r))
+    (t === 'decks' && r.deleted ? deadDecks : statements).push(...buildRowStatements(db, t, r))
   }
+  statements.push(...deadDecks)
   const conflicts: Partial<Record<ConflictTable, string[]>> = {}
   for (const t of CONFLICT_TABLES) if (conflictSets[t].size > 0) conflicts[t] = [...conflictSets[t]]
   for (let i = 0; i < statements.length; i += STATEMENTS_PER_BATCH) {
@@ -502,15 +506,16 @@ app.get('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
   if (checked instanceof Response) return checked
   const space = checked
   const db = c.env.DB
-  // 計數器要在讀資料之前先讀:讀的期間別台又推了東西,這次沒讀到的下次還拉得到
-  const seqRow = await db.prepare("SELECT value FROM meta WHERE key = 'seq'").first<{ value: number }>()
+  // 先記下計數器走到哪,每張表都只讀到這裡。表是一張一張讀的:讀的期間別台又推了東西,前面讀過的表沒有它、
+  // 後面的有 —— 這一頁的終點照後面的算,前面漏掉的那一列就再也拉不到了。晚到的留給下一次
+  const upto = (await db.prepare("SELECT value FROM meta WHERE key = 'seq'").first<{ value: number }>())!.value
   type Row = Record<string, unknown> & { server_seq: number; namespace: string }
   const read = async (table: TableName): Promise<Row[]> => {
-    const sql = `SELECT * FROM ${table} WHERE namespace = ? AND server_seq > ?`
+    const sql = `SELECT * FROM ${table} WHERE namespace = ? AND server_seq > ? AND server_seq <= ?`
     const res = await (size === null
-      ? db.prepare(sql).bind(space, since)
+      ? db.prepare(sql).bind(space, since, upto)
       // 多讀一列才知道後面還有沒有
-      : db.prepare(`${sql} ORDER BY server_seq LIMIT ?`).bind(space, since, size + 1)
+      : db.prepare(`${sql} ORDER BY server_seq LIMIT ?`).bind(space, since, upto, size + 1)
     ).all<Row>()
     return res.results
   }
@@ -529,7 +534,7 @@ app.get('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
     cards: page<CardRecord>('cards'),
     review_logs: page<ReviewLogRecord>('review_logs'),
     settings: page<SettingRecord>('settings').map((s) => ({ ...s, id: settingClientId(space, s.id) })),
-    seq: end ?? seqRow!.value,
+    seq: end ?? upto,
     ...(end !== null ? { more: true as const } : {}),
   }
   return c.json(resp)

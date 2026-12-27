@@ -14,9 +14,9 @@ export async function cleanup(db: D1Database, now = Date.now()): Promise<void> {
   const trash = now - TRASH_DAYS * DAY
   await db.batch([
     db.prepare('DELETE FROM shares WHERE created_at < ?').bind(now - SHARE_DAYS * DAY),
-    db.prepare("UPDATE decks SET name = '' WHERE deleted = 1 AND name <> '' AND updated_at < ?").bind(trash),
+    db.prepare("UPDATE decks SET name = '' WHERE deleted <> 0 AND name <> '' AND updated_at < ?").bind(trash),
     db.prepare(`UPDATE notes SET expression = '', reading = '', meaning = '', accent = '', example = ''
-      WHERE deleted = 1 AND expression <> '' AND updated_at < ?`).bind(trash),
+      WHERE deleted <> 0 AND expression <> '' AND updated_at < ?`).bind(trash),
     dropIdleReminders(db, now),
   ])
 }

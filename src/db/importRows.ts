@@ -70,7 +70,7 @@ export async function importRows(
     // 其他欄位不動(意思、重音可能是自己改過的)
     const withExample = new Map(skipped.filter((r) => r.example !== '').reverse().map((r) => [noteKey(r.expression, r.reading), r.example]))
     if (withExample.size > 0) {
-      const blanks = existing.filter((n) => n.example === '')
+      const blanks = existing.filter((n) => !n.example)
         .flatMap((n) => { const e = withExample.get(noteKey(n.expression, n.reading)); return e === undefined ? [] : [[n.id, e] as const] })
       examples = await fillExamples(new Map(blanks))
     }

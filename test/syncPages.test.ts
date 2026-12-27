@@ -143,7 +143,7 @@ describe('分頁下載', () => {
     expect((await db.notes.get('n1'))!.deleted).toBe(0) // 還沒拉完,先不收斂
     // 之後拉到的頁只剩設定,沒有牌組與字 —— 靠記下來的旗標知道還欠一次收斂
     expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
-    expect((await db.notes.get('n1'))!.deleted).toBe(1)
+    expect((await db.notes.get('n1'))!.deleted).toBe(2)
     expect((await db.cards.get('c1'))!.deleted).toBe(1)
   })
 
@@ -167,7 +167,7 @@ describe('分頁下載', () => {
 })
 
 describe('整批合併', () => {
-  it('還沒更新的伺服器沒有例句欄位:本機的例句不會被洗掉;新的字補空字串', async () => {
+  it('還沒更新的伺服器沒有例句欄位:本機的例句不會被洗掉;新的字記成「不知道」,不是空白', async () => {
     const server = makeServer(1000)
     const deck = await createDeck('A')
     const n = await createNote(deck.id, { expression: '犬', reading: 'いぬ', meaning: '狗', reversed: false, accent: '', example: '犬がいる。' })
@@ -178,7 +178,7 @@ describe('整批合併', () => {
     server.put('notes', fresh)
     await syncNow(server.fetchFn)
     expect(await db.notes.get(n.id)).toMatchObject({ meaning: '小狗', example: '犬がいる。', dirty: 0 })
-    expect((await db.notes.get('other'))!.example).toBe('')
+    expect('example' in (await db.notes.get('other'))!).toBe(false)
   })
 
   it('本機還沒推上去的複習紀錄,別的分頁先推過了:不動它的 dirty', async () => {
@@ -236,7 +236,9 @@ describe('只查動到的字也收斂得乾淨', () => {
     }
     // 兩台再各同步兩次就會一模一樣
     for (const d of [0, 1, 0, 1]) { await load(d); await syncNow(server.fetchFn); await save(d) }
-    const view = (rows: unknown[]) => (rows as { id: string }[]).sort((a, b) => (a.id < b.id ? -1 : 1))
+    // deleted_seen_at 是每台自己記的
+    const view = (rows: unknown[]) => (rows as { id: string; deleted_seen_at?: number }[])
+      .map(({ deleted_seen_at: _s, ...r }) => r).sort((a, b) => (a.id < b.id ? -1 : 1))
     for (const t of ['decks', 'notes', 'cards']) expect(view(devices[0][t]), t).toEqual(view(devices[1][t]))
   })
 })

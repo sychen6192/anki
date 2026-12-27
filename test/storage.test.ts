@@ -2,7 +2,6 @@ import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Dexie from 'dexie'
 import { db } from '../src/db/db'
-import { createDeck, createNote } from '../src/db/repo'
 import { showBadge } from '../src/lib/badge'
 import { readLocal, writeLocal } from '../src/lib/localStore'
 import { isStorageFull, keepStorage } from '../src/lib/storage'
@@ -106,24 +105,5 @@ describe('圖示上的數字', () => {
     stub(true)
     vi.stubGlobal('navigator', { setAppBadge: async () => { throw new Error('NotAllowedError') } })
     await expect(showBadge(3)).resolves.toBeUndefined()
-  })
-})
-
-describe('更新之後還開著的舊分頁', () => {
-  it('舊程式寫進來、少了例句欄的字,讀的時候補成空字串', async () => {
-    const deck = await createDeck('N5')
-    const note = await createNote(deck.id, { expression: '猫', reading: 'ねこ', meaning: '貓', accent: '1', reversed: false })
-    const { example: _drop, ...old } = (await db.notes.get(note.id))!
-    await db.notes.put(old as never)
-    // 直接看資料庫:真的沒有這一欄(不是寫入時就補上了)
-    const raw = await new Promise<Record<string, unknown>>((resolve, reject) => {
-      const r = db.backendDB().transaction('notes').objectStore('notes').get(note.id)
-      r.onsuccess = () => resolve(r.result as Record<string, unknown>)
-      r.onerror = () => reject(r.error)
-    })
-    expect('example' in raw).toBe(false)
-    expect((await db.notes.get(note.id))!.example).toBe('')
-    expect((await db.notes.toArray())[0].example).toBe('')
-    expect((await db.notes.where({ deck_id: deck.id }).toArray())[0].example).toBe('')
   })
 })

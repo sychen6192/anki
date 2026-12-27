@@ -111,17 +111,22 @@ describe('Dexie schema v4 → v5 升級', () => {
     suspended: 0, updated_at: 1, deleted: 0, dirty: 0, ...over,
   })
 
-  it('字補上空的例句(已經有的不動),其餘欄位、dirty 與時間戳原封不動', async () => {
+  it('舊的字沒有例句那一欄,不補成空白(推上去會洗掉別台寫好的);已經有的、其餘欄位都原封不動', async () => {
     const v4 = new Dexie('anki-pwa')
     v4.version(4).stores(V4_STORES)
     await v4.open()
     await v4.table('notes').bulkAdd([noteRow({ id: 'n1' }), noteRow({ id: 'n2', example: '犬がいる。' })])
+    await v4.table('meta').bulkAdd([{ key: 'sync_space', value: 'aaaa-bbbb-cccc' }, { key: 'sync_cursor', value: 99 }])
     v4.close()
 
     const { db } = await import('../src/db/db')
     await db.open()
-    expect(await db.notes.get('n1')).toEqual(noteRow({ id: 'n1', example: '' }))
-    expect((await db.notes.get('n2'))!.example).toBe('犬がいる。')
+    expect(await db.notes.get('n1')).toEqual(noteRow({ id: 'n1' }))
+    expect(await db.notes.get('n2')).toEqual(noteRow({ id: 'n2', example: '犬がいる。' }))
+    // 更新後第一次同步從頭核對一次:以前合併留下的殘骸、舊版沒收下的例句
+    expect(await db.meta.get('sync_cursor')).toBeUndefined()
+    expect(await db.meta.get('reconcile_pending')).toBeDefined()
+    expect((await db.meta.get('sync_space'))!.value).toBe('aaaa-bbbb-cccc')
     db.close()
   })
 

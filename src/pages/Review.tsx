@@ -288,7 +288,7 @@ export default function Review() {
     }
     const card = preferred ?? queue[0]
     const note = await db.notes.get(card.note_id)
-    if (!note) {
+    if (!note || note.deleted) {
       // 每次多記一張、下一輪就不會再拿到它,所以遞迴一定會停
       missingCards.current.add(card.id)
       setMissingCount(missingCards.current.size)
@@ -451,7 +451,7 @@ export default function Review() {
     if (current === null) return
     setEditErr(null)
     const n = current.note
-    setEditing({ noteId: n.id, expression: n.expression, reading: n.reading, meaning: n.meaning, accent: n.accent, example: n.example })
+    setEditing({ noteId: n.id, expression: n.expression, reading: n.reading, meaning: n.meaning, accent: n.accent, example: n.example ?? '' })
   }, [current])
 
   const saveEdit = useCallback(async () => {
@@ -792,7 +792,7 @@ export default function Review() {
 
       <Sheet open={editing !== null} onClose={() => { setEditing(null); setEditErr(null) }} title="編輯卡片" full
         dirty={editing !== null && (editing.expression !== note.expression || editing.reading !== note.reading
-          || editing.meaning !== note.meaning || editing.accent !== note.accent || editing.example !== note.example)}
+          || editing.meaning !== note.meaning || editing.accent !== note.accent || editing.example !== (note.example ?? ''))}
         end={<button className="btn plain strong" onClick={() => void saveEdit()}>儲存</button>}>
         {editing !== null && (
           <form className="form" onSubmit={(e) => { e.preventDefault(); void saveEdit() }}>

@@ -1,4 +1,5 @@
-import { db, type Local } from './db'
+import { alignCards } from './align'
+import { db, type Local, type LocalDeck } from './db'
 import type { CardRecord, CardSuspended, DeckRecord, NoteRecord, ReviewLogRecord } from '../../shared/types'
 import { TRASH_DAYS } from '../../shared/limits'
 import { newCardFields, type FsrsFields } from '../lib/fsrs'
@@ -30,48 +31,40 @@ export async function updateDeck(id: string, patch: Partial<Pick<DeckRecord, 'na
 }
 
 /**
- * 刪牌組:還在的字與卡片一起刪,蓋的時間都不早於牌組的。之前就個別刪掉的字不再蓋章,
- * restoreDeck 才分得出哪些是這次一起刪的
+ * 刪牌組:還在的字與卡片一起刪,記號是 2(跟著牌組刪的)。之前就個別刪掉的字不動 ——
+ * restoreDeck 靠記號分得出哪些是這次一起刪的
  */
 export async function softDeleteDeck(id: string): Promise<void> {
   await db.transaction('rw', [db.decks, db.notes, db.cards], async () => {
     const deck = await db.decks.get(id)
     if (deck === undefined || deck.deleted) return
     const t = stampAfter([deck])
-    await db.decks.update(id, { deleted: 1, updated_at: t, dirty: 1 })
-    const notes = stampInOrder(await liveNotesOf(id).toArray(), t)
-    await db.notes.bulkPut(notes.map((n) => ({ ...n, deleted: 1, dirty: 1 })))
-    const cards = await liveCardsOf(id).toArray()
-    await db.cards.bulkPut(cards.map((c) => ({ ...c, deleted: 1, updated_at: stampAfter([c], t), dirty: 1 })))
+    await db.decks.update(id, { deleted: 2, updated_at: t, dirty: 1 })
+    const notes = stampInOrder(await liveNotesOf(id).toArray(), t).map((n) => ({ ...n, deleted: 2 as const, dirty: 1 as const }))
+    await db.notes.bulkPut(notes)
+    await db.cards.bulkPut(alignCards(notes, await liveCardsOf(id).toArray()))
   })
 }
 
-/** 跟著牌組一起刪掉的字:牌組刪掉之後字就碰不到了,所以時間不早於牌組的都是 */
+/** 跟著這副牌組一起刪掉的字。舊版 App 刪的牌組沒有記號,只能照時間猜:刪掉的時間不早於牌組的都是 */
 async function notesDeletedWith(deck: DeckRecord): Promise<Local<NoteRecord>[]> {
-  return (await db.notes.where('[deck_id+deleted]').equals([deck.id, 1]).toArray())
+  return (await db.notes.where('[deck_id+deleted]').between([deck.id, 1], [deck.id, 2], true, true).toArray())
     // 沒有內容的:刪掉太久、伺服器已經清掉文字(worker/cleanup.ts)之後才下載到這台的
-    .filter((n) => n.updated_at >= deck.updated_at && n.expression !== '')
+    .filter((n) => n.expression !== '' && (n.deleted === 2 || (deck.deleted === 1 && n.updated_at >= deck.updated_at)))
 }
 
-/** 復原刪掉的牌組:跟著它一起刪的字與卡片都回來,複習進度和先後照舊。回傳救回幾個字 */
+/**
+ * 復原刪掉的牌組:跟著它一起刪的字與卡片都回來,複習進度和先後照舊。回傳救回幾個字。
+ * 字的內容沒有變,時間只往後 1 毫秒:別台在刪掉之後又改過的,才不會被這裡的舊內容蓋掉
+ */
 export async function restoreDeck(id: string): Promise<number> {
   return db.transaction('rw', [db.decks, db.notes, db.cards], async () => {
     const deck = await db.decks.get(id)
     if (deck === undefined || !deck.deleted) return 0
-    const notes = stampInOrder(await notesDeletedWith(deck))
-    await db.notes.bulkPut(notes.map((n) => ({ ...n, deleted: 0, dirty: 1 })))
-    // 每個字該有哪幾張卡看它自己的設定,不看卡片的時間:關掉的反向卡不回來;
-    // 同一個方向有兩張的(兩台各自開過反向卡,見 sync.ts 的 reconcile),只留後來才刪的那張
-    const reversed = new Map(notes.map((n) => [n.id, n.reversed]))
-    const back = new Map<string, Local<CardRecord>>()
-    for (const c of await db.cards.where('deck_id').equals(id).toArray()) {
-      const both = reversed.get(c.note_id)
-      if (both === undefined || (c.direction === 'reverse' && !both)) continue
-      const key = `${c.note_id}|${c.direction}`
-      const other = back.get(key)
-      if (other === undefined || c.updated_at > other.updated_at) back.set(key, c)
-    }
-    await db.cards.bulkPut([...back.values()].map((c) => ({ ...c, deleted: 0, updated_at: stampAfter([c]), dirty: 1 })))
+    const notes = (await notesDeletedWith(deck)).map((n) => (
+      { ...n, deleted: 0 as const, updated_at: n.updated_at + 1, dirty: 1 as const }))
+    await db.notes.bulkPut(notes)
+    await db.cards.bulkPut(alignCards(notes, await db.cards.where('deck_id').equals(id).toArray()))
     await db.decks.update(id, { deleted: 0, updated_at: stampAfter([deck]), dirty: 1 })
     return notes.length
   })
@@ -79,13 +72,17 @@ export async function restoreDeck(id: string): Promise<number> {
 
 export interface DeletedDeck { id: string; name: string; at: number; words: number }
 
-/** 還救得回來的牌組(TRASH_DAYS 天內刪的、裡面有字的),剛刪的在前 */
+/**
+ * 還救得回來的牌組(TRASH_DAYS 天內刪的、裡面有字的),剛刪的在前。別台刪的從這台看到的那天算:
+ * 抽屜裡的舊平板一個月前刪的,今天才同步上來 —— 這台一直在背的那副突然不見,要找得到、救得回來
+ */
 export async function deletedDecks(at = now()): Promise<DeletedDeck[]> {
   return db.transaction('r', [db.decks, db.notes], async () => {
+    const goneAt = (d: LocalDeck) => Math.max(d.updated_at, d.deleted_seen_at ?? 0)
     const decks = (await db.decks.toArray())
-      .filter((d) => d.deleted === 1 && d.name !== '' && d.updated_at > at - TRASH_DAYS * 86400_000)
+      .filter((d) => d.deleted && d.name !== '' && goneAt(d) > at - TRASH_DAYS * 86400_000)
     const words = await Promise.all(decks.map(notesDeletedWith))
-    return decks.map((d, i) => ({ id: d.id, name: d.name, at: d.updated_at, words: words[i].length }))
+    return decks.map((d, i) => ({ id: d.id, name: d.name, at: goneAt(d), words: words[i].length }))
       .filter((d) => d.words > 0)
       .sort((a, b) => b.at - a.at)
   })
@@ -142,7 +139,7 @@ export async function createNotes(deckId: string, inputs: NoteInput[]): Promise<
 export async function fillExamples(examples: ReadonlyMap<string, string>): Promise<number> {
   return db.transaction('rw', db.notes, async () => {
     const notes = (await db.notes.bulkGet([...examples.keys()]))
-      .filter((n): n is Local<NoteRecord> => n !== undefined && !n.deleted && n.example === '')
+      .filter((n): n is Local<NoteRecord> => n !== undefined && !n.deleted && !n.example)
       .map((n) => ({ ...n, example: examples.get(n.id)!.trim(), dirty: 1 as const }))
       .filter((n) => n.example !== '')
     await db.notes.bulkPut(stampInOrder(notes))
@@ -162,28 +159,33 @@ export async function updateNote(id: string, patch: Partial<NoteInput>): Promise
     written = true
     const t = stampAfter([note])
     const reversed: 0 | 1 = patch.reversed === undefined ? note.reversed : patch.reversed ? 1 : 0
+    const example = (patch.example ?? note.example ?? '').trim()
     await db.notes.update(id, {
       expression: (patch.expression ?? note.expression).trim(),
       reading: (patch.reading ?? note.reading).trim(),
       meaning: (patch.meaning ?? note.meaning).trim(),
       accent: (patch.accent ?? note.accent).trim(),
-      example: (patch.example ?? note.example ?? '').trim(),
+      // 有改才寫:這台不知道有沒有例句的字(沒有這一欄),表單上是空白的,寫進空字串會把別台寫好的洗掉
+      ...(example !== (note.example ?? '') ? { example } : {}),
       reversed, updated_at: t, dirty: 1,
     })
-    const cardsOfNote = await db.cards.where('note_id').equals(id).toArray()
-    const rev = cardsOfNote.find((c) => c.direction === 'reverse')
-    // 新建的反向卡跟著正向卡的狀態:已經會了的字,開反向卡也不該跑回佇列
-    const inherited = cardsOfNote.find((c) => c.direction === 'forward' && !c.deleted)?.suspended ?? 0
-    if (reversed && rev?.deleted) {
-      // 復原保留舊複習進度;狀態跟著正向卡(已經會了/先不學的字,復原的反向卡也不該跑回佇列)
-      await db.cards.update(rev.id, { deleted: 0, suspended: inherited, updated_at: stampAfter([rev]), dirty: 1 })
-    } else if (reversed && !rev) {
-      await db.cards.add(makeCard({ ...note, reversed }, 'reverse', t, inherited))
-    } else if (!reversed && rev && !rev.deleted) {
-      await db.cards.update(rev.id, { deleted: 1, updated_at: stampAfter([rev]), dirty: 1 })
-    }
+    await toggleReverse({ ...note, reversed, updated_at: t })
   })
   return written
+}
+
+/**
+ * 反向卡跟上字的 reversed:關掉就刪、打開就把原本那張救回來(進度照舊),從來沒有過就建一張。
+ * 新建、救回來的狀態跟著正向卡 —— 已經會了、先不學的字,開反向卡也不該跑回佇列
+ */
+async function toggleReverse(note: NoteRecord): Promise<void> {
+  const cards = await db.cards.where('note_id').equals(note.id).toArray()
+  const suspended = cards.find((c) => c.direction === 'forward' && !c.deleted)?.suspended ?? 0
+  await db.cards.bulkPut(alignCards([note], cards).map((c) => (
+    c.direction === 'reverse' && !c.deleted ? { ...c, suspended, updated_at: stampAfter([c]) } : c)))
+  if (note.reversed && !cards.some((c) => c.direction === 'reverse')) {
+    await db.cards.add(makeCard(note, 'reverse', note.updated_at, suspended))
+  }
 }
 
 /**
@@ -197,53 +199,40 @@ export async function enableReverseCards(deckId: string): Promise<number> {
     const targets = stampInOrder((await liveNotesOf(deckId).toArray()).filter((n) => n.reversed === 0))
     for (const note of targets) {
       await db.notes.update(note.id, { reversed: 1, updated_at: note.updated_at, dirty: 1 })
-      const cardsOfNote = await db.cards.where('note_id').equals(note.id).toArray()
-      const rev = cardsOfNote.find((c) => c.direction === 'reverse')
-      const inherited = cardsOfNote.find((c) => c.direction === 'forward' && !c.deleted)?.suspended ?? 0
-      if (rev && rev.deleted) await db.cards.update(rev.id, { deleted: 0, suspended: inherited, updated_at: stampAfter([rev]), dirty: 1 })
-      else if (!rev) await db.cards.add(makeCard({ ...note, reversed: 1 }, 'reverse', note.updated_at, inherited))
+      await toggleReverse({ ...note, reversed: 1 })
       changed++
     }
   })
   return changed
 }
 
+/** 改一個字的位置或刪除狀態,它的卡片跟上(見 align.ts) */
+async function putNote(note: Local<NoteRecord>, patch: Partial<Pick<NoteRecord, 'deck_id' | 'deleted'>>): Promise<void> {
+  const next = { ...note, ...patch, updated_at: stampAfter([note]), dirty: 1 as const }
+  await db.notes.put(next)
+  await db.cards.bulkPut(alignCards([next], await db.cards.where('note_id').equals(note.id).toArray()))
+}
+
 /** 把 note 連同底下所有卡片搬到另一副牌組;排程進度不動。 */
 export async function moveNote(id: string, deckId: string): Promise<void> {
   await db.transaction('rw', [db.notes, db.cards], async () => {
     const note = await db.notes.get(id)
-    if (!note || note.deleted) return // 刪掉的字不搬(不然刪除的時間戳被改掉,「復原」就對不上它的卡)
-    await db.notes.update(id, { deck_id: deckId, updated_at: stampAfter([note]), dirty: 1 })
-    await db.cards.where('note_id').equals(id).modify((c) => { c.deck_id = deckId; c.updated_at = stampAfter([c]); c.dirty = 1 })
+    if (note !== undefined && !note.deleted) await putNote(note, { deck_id: deckId })
   })
 }
 
 export async function softDeleteNote(id: string): Promise<void> {
   await db.transaction('rw', [db.notes, db.cards], async () => {
     const note = await db.notes.get(id)
-    if (note === undefined || note.deleted) return
-    const cards = (await db.cards.where('note_id').equals(id).toArray()).filter((c) => !c.deleted)
-    // 字和卡片蓋同一個時間;已經刪掉的卡不再蓋章,restoreNote 才分得出哪些是這次一起刪的
-    const t = stampAfter([note, ...cards])
-    await db.notes.update(id, { deleted: 1, updated_at: t, dirty: 1 })
-    await db.cards.bulkPut(cards.map((c) => ({ ...c, deleted: 1, updated_at: t, dirty: 1 })))
+    if (note !== undefined && !note.deleted) await putNote(note, { deleted: 1 })
   })
 }
 
-/**
- * 復原剛刪掉的筆記:筆記與「跟著它一起刪」的卡片(同一個時間戳)改回未刪除,時間戳往前推讓 LWW 傳播。
- * 在這之前就刪掉的卡(例如先前關掉的反向卡)維持刪除。
- */
+/** 復原剛刪掉的字:它的卡片跟著回來(進度照舊),之前關掉的反向卡維持關掉。跟著牌組刪掉的(2)要整副復原 */
 export async function restoreNote(id: string): Promise<void> {
   await db.transaction('rw', [db.notes, db.cards], async () => {
     const note = await db.notes.get(id)
-    if (note === undefined || note.deleted !== 1) return
-    const deletedAt = note.updated_at
-    const t = stampAfter([note])
-    await db.notes.update(id, { deleted: 0, updated_at: t, dirty: 1 })
-    await db.cards.where('note_id').equals(id)
-      .filter((c) => c.deleted === 1 && c.updated_at === deletedAt)
-      .modify({ deleted: 0, updated_at: t, dirty: 1 })
+    if (note?.deleted === 1) await putNote(note, { deleted: 0 })
   })
 }
 

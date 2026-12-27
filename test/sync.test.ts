@@ -201,7 +201,7 @@ describe('合併後的一致性收斂', () => {
     learning_steps: 0, reps: 0, lapses: 0, state: 0, last_review: null,
   })
 
-  it('已刪除的牌組底下被另一台裝置改活的筆記與卡片,合併後重新下墓碑', async () => {
+  it('已刪除的牌組底下被另一台裝置改活的筆記與卡片,合併後重新下墓碑,而且馬上推上去', async () => {
     const server = makeServer()
     const deck = await createDeck('A')
     const note = await createNote(deck.id, { expression: '犬', reading: 'いぬ', meaning: '狗', reversed: false, accent: '' })
@@ -225,11 +225,12 @@ describe('合併後的一致性收斂', () => {
 
     const merged = (await db.notes.get(note.id))!
     expect(merged.meaning).toBe('狗狗') // LWW 確實把較新的內容併進來了
-    expect(merged.deleted).toBe(1)      // 但父牌組已刪,收斂後重新下墓碑
-    expect(merged.dirty).toBe(1)        // 標 dirty,讓修正也傳回其他裝置
-    const mergedCard = (await db.cards.get(card.id))!
-    expect(mergedCard.deleted).toBe(1)
-    expect(mergedCard.dirty).toBe(1)
+    expect(merged.deleted).toBe(2)      // 但父牌組已刪,收斂後重新下墓碑(記成跟著牌組刪的,復原牌組時會回來)
+    expect((await db.cards.get(card.id))!.deleted).toBe(1)
+    // 修正也傳給其他裝置
+    expect(server.tables.notes.get(note.id)).toMatchObject({ meaning: '狗狗', deleted: 2 })
+    expect(server.tables.cards.get(card.id)).toMatchObject({ deleted: 1 })
+    expect([merged.dirty, (await db.cards.get(card.id))!.dirty]).toEqual([0, 0])
   })
 
   it('兩台裝置各自產生的重複反向卡,只留 id 較小的一張', async () => {
@@ -253,7 +254,7 @@ describe('合併後的一致性收斂', () => {
     const live = reverse.filter((c) => !c.deleted)
     expect(live).toHaveLength(1)
     expect(live[0].id).toBe([mine.id, dupId].sort()[0])
-    expect(reverse.find((c) => c.deleted)!.dirty).toBe(1)
+    expect(server.tables.cards.get(reverse.find((c) => c.deleted)!.id)!.deleted).toBe(1) // 別台也只留一張
   })
 
   it('沒有東西可合併時不動任何資料,也不會製造 dirty', async () => {
@@ -266,7 +267,7 @@ describe('合併後的一致性收斂', () => {
     await syncNow(server.fetchFn) // 第二次:server 沒有新東西
     expect(await db.cards.where('dirty').equals(1).count()).toBe(0)
     expect(await db.notes.where('dirty').equals(1).count()).toBe(0)
-    expect(await db.cards.filter((c) => c.deleted === 1).count()).toBe(0)
+    expect(await db.cards.filter((c) => c.deleted !== 0).count()).toBe(0)
   })
 })
 

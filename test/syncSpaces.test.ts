@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto'
 import { beforeEach, describe, it, expect, vi, afterEach } from 'vitest'
 import { db } from '../src/db/db'
-import { createDeck, createNote } from '../src/db/repo'
+import { createDeck, createNote, updateNote } from '../src/db/repo'
 import {
   deleteCloudData, dropDeletedLastSpace, fetchSpaceSummary, KEEPALIVE_BUDGET, replaceLegacyKey, MAX_SYNC_WAIT_MS, probeSyncKey, pushBeforeHidden, requestSync, syncNow,
 } from '../src/lib/sync'
@@ -511,6 +511,19 @@ describe('帶著本機資料合併進空間:同名牌組併成一副', () => {
     const liveCards = (await db.cards.toArray()).filter((c) => !c.deleted)
     expect(liveCards.every((c) => live.some((n) => n.id === c.note_id && n.deck_id === c.deck_id))).toBe(true)
     expect(liveCards).toHaveLength(4)
+  })
+
+  it('兩邊都有的字:只有這台寫了例句就帶過去,空間那筆自己有的不蓋掉', async () => {
+    const remote = await createDeck('範本')
+    const [r1, r2] = await words(remote.id, ['一', '二'])
+    const local = await createDeck('範本')
+    const [l1, l2] = await words(local.id, ['一', '二'])
+    await updateNote(l1.id, { example: '這台的一' })
+    await updateNote(l2.id, { example: '這台的二' })
+    await updateNote(r2.id, { example: '空間的二' })
+    expect(await foldIntoSameNameDecks(new Set([local.id]))).toBe(1)
+    expect(await db.notes.get(r1.id)).toMatchObject({ example: '這台的一', deleted: 0, dirty: 1 })
+    expect(await db.notes.get(r2.id)).toMatchObject({ example: '空間的二', deleted: 0 })
   })
 
   /** 設定頁「一起帶過去（合併）」:先問空間認得哪些牌組,帶著本機資料加入,同步(成功時併同名牌組) */

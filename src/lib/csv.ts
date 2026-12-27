@@ -121,7 +121,7 @@ export const noteKey = (expression: string, reading: string): string => `${expre
  * 找牌組裡「單字+讀音」相同的現有筆記(與匯入去重同一個判準,比對前先修剪空白)。
  * excludeId:編輯時排除自己。已刪除的不算。
  */
-export function findDuplicateNote<T extends { id: string; expression: string; reading: string; deleted: 0 | 1 }>(
+export function findDuplicateNote<T extends Pick<NoteRecord, 'id' | 'expression' | 'reading' | 'deleted'>>(
   notes: T[], expression: string, reading: string, excludeId?: string,
 ): T | undefined {
   const key = noteKey(expression.trim(), reading.trim())
@@ -150,7 +150,7 @@ export const inAddedOrder = <T extends Pick<NoteRecord, 'updated_at'>>(notes: re
 export function exportCsv(notes: NoteRecord[]): string {
   const csv = Papa.unparse({
     fields: EXPORT_HEADERS,
-    data: inAddedOrder(notes).filter((n) => !n.deleted).map((n) => [n.expression, n.reading, n.meaning, n.accent, n.example]),
+    data: inAddedOrder(notes).filter((n) => !n.deleted).map((n) => [n.expression, n.reading, n.meaning, n.accent, n.example ?? '']),
   }, { escapeFormulae: FORMULA_CELL })
   // 開頭的 BOM 讓 Excel 認得這是 UTF-8,不然中日文會變成亂碼(自己的匯入讀得懂,會自動略過)
   return '\uFEFF' + csv.replace(/\r/g, '')

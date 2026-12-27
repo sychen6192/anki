@@ -1,9 +1,8 @@
 import type { Table, UpdateSpec } from 'dexie'
-import { db, normalizeRow, type Local } from '../db/db'
-import { liveNotesOf } from '../db/queries'
-import { stampAfter } from '../db/stamp'
+import { alignCards } from '../db/align'
+import { db, normalizeRow, RECONCILE_PENDING, withoutLocal, type Local } from '../db/db'
 import type {
-  CardRecord, DeckRecord, NoteRecord, ReviewLogRecord, SettingRecord,
+  CardRecord, DeckRecord, Deleted, NoteRecord, ReviewLogRecord, SettingRecord,
   SyncPush, SyncPullResponse, SyncPushResponse,
 } from '../../shared/types'
 import {
@@ -94,7 +93,7 @@ function addToChunk(chunk: PushChunk, item: TaggedRow): void {
 }
 
 // Fills chunks in tagRows order (a chunk may span tables); each chunk keeps the
-// original Local<T> rows around (not just the stripped-of-dirty wire shape) so the
+// original Local<T> rows around (not just the wire shape) so the
 // caller can clear dirty flags per-chunk after a successful POST.
 function buildPushChunks(d: DirtyRows): PushChunk[] {
   const chunks: PushChunk[] = []
@@ -118,10 +117,6 @@ function buildPushChunks(d: DirtyRows): PushChunk[] {
   return chunks
 }
 
-function stripDirty<T>(rows: Local<T>[]): T[] {
-  return rows.map(({ dirty: _d, ...rest }) => rest as unknown as T)
-}
-
 async function clearPushedDirty<T extends { id: string; updated_at: number }>(
   table: Table<Local<T>, string>, pushed: Local<T>[], skipped: Set<string>,
 ): Promise<void> {
@@ -141,26 +136,43 @@ export const PULL_PAGE = 2000
 
 /**
  * 逐筆比 updated_at,較新的寫進本機;回傳真的寫進去的列。整批一起讀、一起寫 ——
- * 一列一列 get、put 的話,第一次同步幾萬列要跑好幾分鐘
+ * 一列一列 get、put 的話,第一次同步幾萬列要跑好幾分鐘。
+ *
+ * 時間一樣的多半是這台剛推上去、又拉回來的,內容也一樣,不必寫。內容不一樣有三種,都以伺服器那份為準:
+ * - 兩台都改了同一筆,而且它原本的時間比兩台的時鐘都晚(別台的時鐘快),都只能蓋「原本的 +1 毫秒」(見 stampAfter)。
+ *   伺服器收先到的那份 —— 後到的那台不跟著換的話,兩台就永遠不一樣,連帶底下的字、卡片也會一直互相改來改去
+ * - 設定的時間都是 0:帶著本機資料加入空間時歸零的(見 adoptSyncSpace),意思是空間裡已經有的優先
+ * - 這台不知道有沒有例句(舊版 App 存的,沒有這一欄):推上去時沒帶,伺服器留著的在這裡補回來
+ * 這台又改過、還沒推上去的例外:往後推 1 毫秒,推上去就會贏
  */
 async function mergeTable<T extends { id: string; updated_at: number }>(
-  table: Table<Local<T>, string>, incoming: T[], complete: (row: Local<T>) => Local<T> = (r) => r,
+  table: Table<Local<T>, string>, incoming: T[], complete: (row: Local<T>, mine: Local<T> | undefined) => Local<T> = (r) => r,
 ): Promise<T[]> {
   if (incoming.length === 0) return []
   const existing = await table.bulkGet(incoming.map((r) => r.id))
   const written: Local<T>[] = []
   incoming.forEach((row, i) => {
     const mine = existing[i]
-    // 兩邊都是 0 只會是設定列:帶著本機資料加入空間時,這台的設定時間戳歸零(見 adoptSyncSpace),
-    // 意思是「空間裡已經有的優先」。伺服器那邊同樣不接受 0 蓋 0,所以這裡要讓空間的那份進來,
-    // 不然兩台各自帶著 0 加入,就會一直各用各的設定
-    const tie0 = mine !== undefined && mine.updated_at === 0 && row.updated_at === 0
-    if (mine !== undefined && row.updated_at <= mine.updated_at && !tie0) return
+    if (mine !== undefined && row.updated_at < mine.updated_at) return
     // 疊在本機那份上面:還沒更新的伺服器不認得的欄位(例如例句)不會被洗掉
-    written.push(complete({ ...mine, ...row, dirty: 0 }))
+    const merged = complete({ ...mine, ...row, dirty: 0 }, mine)
+    if (mine === undefined || row.updated_at > mine.updated_at) written.push(merged)
+    else if ((Object.keys(row) as (keyof T)[]).some((k) => merged[k] !== mine[k])) {
+      written.push(mine.dirty ? { ...mine, updated_at: mine.updated_at + 1 } : merged)
+    }
   })
   if (written.length > 0) await table.bulkPut(written)
   return written
+}
+
+/**
+ * 刪掉超過 30 天的,伺服器只剩下標記、文字清掉了(worker/cleanup.ts)。這台原本有內容就留著:
+ * 很久以前在別台刪的、今天才同步到這台,這台一直在背的那副才救得回來(見 repo.ts 的 deletedDecks)
+ */
+const TEXT = { decks: ['name'], notes: ['expression', 'reading', 'meaning', 'accent', 'example'] } as const
+function keepText<T extends { deleted: Deleted }>(row: T, mine: T | undefined, fields: readonly (keyof T)[]): T {
+  if (!row.deleted || mine === undefined || row[fields[0]] !== '') return row
+  return { ...row, ...Object.fromEntries(fields.map((f) => [f, mine[f]])) }
 }
 
 /** 複習紀錄不會改,只補還沒有的(已經有的可能還沒推上去,不能動它的 dirty) */
@@ -171,56 +183,44 @@ async function mergeLogs(incoming: ReviewLogRecord[]): Promise<void> {
   if (fresh.length > 0) await db.review_logs.bulkPut(fresh.map((l) => ({ ...l, dirty: 0 })))
 }
 
-const cardKey = (noteId: string, direction: string) => `${noteId}|${direction}`
-
 /**
- * 合併後的一致性收斂。逐筆 LWW 是各表獨立比對的,不會重新檢查父子關係,
- * 跨裝置離線編輯因此會留下兩種殘骸:
+ * 合併後的整理。逐筆 LWW 是各表獨立比對的,不會檢查父子關係;兩台各自離線改過,合併完會對不上:
  *
- * 1. A 裝置離線刪了牌組(本機連帶把底下的筆記/卡片下墓碑),B 裝置同時編輯了
- *    底下的筆記。B 的編輯帶著較新的 updated_at,合併時贏過 A 的墓碑 —— 結果是
- *    「已刪除的牌組底下還活著卡片」。StatsPage 只看卡片自己的 deleted,
- *    這些孤兒會永久灌水統計與到期數。
- * 2. 兩台裝置各自離線勾了同一筆的「反向卡」,各自產生一張 uuid 不同的反向卡。
- *    id 不同就不會有 LWW 衝突,兩張都存活,之後每次複習都重複一次。
+ * 1. 字跟著牌組:A 刪了整副,B 同時改了裡面的一個字(比較新,活下來)—— 那個字也刪掉。反過來,
+ *    A 刪了整副,B 之後又改了牌組的設定,牌組留下來 —— 跟著它一起刪的字(2)也要回來,不然只剩一副空的。
+ * 2. 卡片跟著字:見 align.ts。字搬到別副、另一台剛好複習過它,卡片會留在原本那副;
+ *    兩台各自開了反向卡,會有兩張。
  *
- * 收斂用新的 updated_at + dirty 寫回,所以修正本身也會經 LWW 傳播出去。
- * 孤兒的時間也要晚於牌組刪除的時間:復原牌組時(repo.ts 的 restoreDeck)靠它認得是一起刪掉的。
- * 判準在每台裝置上都一樣(重複時保留 id 較小者),因此不會互相打架。
+ * 改過的列標成待上傳,所以整理的結果也會經 LWW 傳出去。時間只比原本的晚 1 毫秒(孤兒字還要晚於牌組的刪除),
+ * 不蓋「現在」:別台還沒同步的修改、複習才贏得過它。規則只看資料本身,每台算出來都一樣,不會互相打架。
  *
- * touched:這次合併寫進來的字(含卡片所屬的字)。殘骸只會出在它們身上 —— 本機的操作都在交易裡、
- * 不會自己弄出這兩種情況 —— 所以只查這些字的卡片,不必每次同步都把整張表讀一遍(上萬張卡時畫面會頓一下)。
+ * touched:這次合併寫進來的字(含卡片所屬的字)。對不上只會出在它們身上 —— 本機的操作都在交易裡、
+ * 不會自己弄出來 —— 所以只查這些字的卡片,不必每次同步都把整張表讀一遍(上萬張卡時畫面會頓一下)。
  * 沒給、或一次動到很多字的時候才整張表看。回傳改了幾列。
  */
 export async function reconcile(touched?: ReadonlySet<string>): Promise<number> {
-  const remove = (row: { id: string; updated_at: number }, after?: { updated_at: number }) => (
-    { key: row.id, changes: { deleted: 1 as const, updated_at: stampAfter([row, after]), dirty: 1 as const } })
-  const deletedDecks = (await db.decks.toArray()).filter((d) => d.deleted)
-  const removals = (await Promise.all(deletedDecks.map(async (d) =>
-    (await liveNotesOf(d.id).toArray()).map((n) => remove(n, d))))).flat()
-  await db.notes.bulkUpdate(removals)
-  const orphans = removals.map((r) => r.key)
+  const decks = new Map((await db.decks.toArray()).map((d) => [d.id, d]))
+  const notesOf = (gone: boolean, deleted: Deleted) => db.notes.where('[deck_id+deleted]')
+    .anyOf([...decks.values()].filter((d) => (d.deleted !== 0) === gone).map((d) => [d.id, deleted])).toArray()
+  const orphans = await notesOf(true, 0)
+  // 沒有內容的(刪掉很久、伺服器清掉文字之後才下載的)不救,救回來也是空白的字
+  const back = (await notesOf(false, 2)).filter((n) => n.expression !== '')
+  const change = (n: NoteRecord, deleted: Deleted, after = 0) =>
+    ({ key: n.id, changes: { deleted, updated_at: Math.max(n.updated_at, after) + 1, dirty: 1 as const } })
+  const changes = [...orphans.map((n) => change(n, 2, decks.get(n.deck_id)!.updated_at)), ...back.map((n) => change(n, 0))]
+  await db.notes.bulkUpdate(changes)
 
-  const scope = touched !== undefined && touched.size + orphans.length <= RECONCILE_SCAN_ABOVE
-    ? [...new Set([...touched, ...orphans])] : null
+  const scope = touched !== undefined && touched.size + changes.length <= RECONCILE_SCAN_ABOVE
+    ? [...new Set([...touched, ...changes.map((c) => c.key)])] : null
   const [notes, cards] = scope === null
     ? await Promise.all([db.notes.toArray(), db.cards.toArray()])
     : await Promise.all([
-      db.notes.bulkGet(scope),
+      db.notes.bulkGet(scope).then((rows) => rows.filter((n) => n !== undefined)),
       Promise.all(scope.map((id) => db.cards.where('note_id').equals(id).toArray())).then((lists) => lists.flat()),
     ])
-  const deadNotes = new Set<string>()
-  for (const n of notes) if (n?.deleted) deadNotes.add(n.id)
-  const live = new Set<string>()
-  const extra: ReturnType<typeof remove>[] = []
-  for (const card of cards.sort((a, b) => (a.id < b.id ? -1 : 1))) {
-    if (card.deleted) continue
-    const key = cardKey(card.note_id, card.direction)
-    if (deadNotes.has(card.note_id) || live.has(key)) extra.push(remove(card))
-    else live.add(key)
-  }
-  await db.cards.bulkUpdate(extra)
-  return orphans.length + extra.length
+  const moved = alignCards(notes, cards)
+  await db.cards.bulkPut(moved)
+  return changes.length + moved.length
 }
 
 /** 動到的字超過這麼多就整張表看:一個字一個字查反而比較慢 */
@@ -238,9 +238,9 @@ async function readDirty(): Promise<DirtyRows> {
 
 function chunkBody(chunk: PushChunk): SyncPush {
   return {
-    decks: stripDirty(chunk.decks), notes: stripDirty(chunk.notes),
-    cards: stripDirty(chunk.cards), review_logs: stripDirty(chunk.review_logs),
-    settings: stripDirty(chunk.settings),
+    decks: withoutLocal(chunk.decks), notes: withoutLocal(chunk.notes),
+    cards: withoutLocal(chunk.cards), review_logs: withoutLocal(chunk.review_logs),
+    settings: withoutLocal(chunk.settings),
   }
 }
 
@@ -321,10 +321,8 @@ async function pushDirty(space: string, fetchFn: typeof fetch, holdLogsAfter?: n
   }
 }
 
-type PullOutcome = 'merged' | 'switched' | 'moved'
-
-/** 分頁拉到一半(還有下一頁)時記著:全部拉完要整張表收斂一次。中途斷線、關掉 App,下次接著拉完一樣會做 */
-const RECONCILE_PENDING = 'reconcile_pending'
+/** tidied:併進來了,而且整理時改了幾列(要再推上去) */
+type PullOutcome = 'merged' | 'tidied' | 'switched' | 'moved'
 
 /**
  * 拉下 since 之後的變更併進本機,一頁一頁來,每併完一頁就把游標往前推 —— 中途斷線的話下次從那一頁接著拉。
@@ -356,26 +354,30 @@ function mergePage(space: string, since: number, data: SyncPullResponse, more: b
     const cur = await db.meta.get('sync_space')
     if ((typeof cur?.value === 'string' ? cur.value : '') !== space) return 'switched'
     if (Number((await db.meta.get('sync_cursor'))?.value ?? 0) !== since) return 'moved'
-    await mergeTable(db.decks, data.decks)
+    await mergeTable<DeckRecord>(db.decks, data.decks, (d, mine) => ({
+      ...keepText(d, mine, TEXT.decks), ...(d.deleted && mine !== undefined && !mine.deleted ? { deleted_seen_at: Date.now() } : {}),
+    }))
     // 伺服器還沒加上某個欄位時(部署的空檔)補預設值:缺欄位的列不在索引裡,會從畫面上消失
-    const notes = await mergeTable(db.notes, data.notes, (n) => normalizeRow('notes', n))
+    const notes = await mergeTable(db.notes, data.notes, (n, mine) => keepText(normalizeRow('notes', n), mine, TEXT.notes))
     const cards = await mergeTable(db.cards, data.cards, (c) => normalizeRow('cards', c))
     await mergeTable(db.settings, data.settings ?? []) // 還沒套 0005 migration 的舊伺服器不回這張表
     await mergeLogs(data.review_logs)
-    // 收斂要等全部拉完:牌組的墓碑在這一頁、「字已經搬到別副」在下一頁的話,現在收斂會把那些字一起刪掉,
+    // 整理要等全部拉完:牌組的墓碑在這一頁、「字已經搬到別副」在下一頁的話,現在整理會把那些字一起刪掉,
     // 而且刪除的時間比較新,之後拉到的那一頁反而贏不了它。只有真的合併到東西才需要,空的 pull 不必做
     const changed = data.decks.length + data.notes.length + data.cards.length > 0
+    let tidied = 0
     if (more) {
+      // 記著:全部拉完要整張表整理一次。中途斷線、關掉 App,下次接著拉完一樣會做
       if (changed) await db.meta.put({ key: RECONCILE_PENDING, value: 1 })
     } else {
       if (await db.meta.get(RECONCILE_PENDING) !== undefined) {
-        await reconcile()
+        tidied = await reconcile()
         await db.meta.delete(RECONCILE_PENDING)
-      } else if (changed) await reconcile(new Set([...notes.map((n) => n.id), ...cards.map((c) => c.note_id)]))
+      } else if (changed) tidied = await reconcile(new Set([...notes.map((n) => n.id), ...cards.map((c) => c.note_id)]))
       await db.meta.put({ key: 'last_sync_at', value: Date.now() })
     }
     await db.meta.put({ key: 'sync_cursor', value: data.seq })
-    return 'merged'
+    return tidied > 0 ? 'tidied' : 'merged'
   })
 }
 
@@ -408,9 +410,10 @@ export async function syncNow(fetchFn: typeof fetch = fetch, opts?: { holdRecent
     if (outcome === 'moved') return { ok: false, skipped: true, reason: 'busy' }
     await db.meta.delete('sync_error')
     // 帶著本機資料合併進空間後等著併的同名牌組(見 adoptSyncSpace):要等同步成功、空間的牌組都拉下來了
-    // 才併得了 —— 合併當下那次同步失敗的話,就在之後第一次成功的同步做。併完馬上推上去
+    // 才併得了 —— 合併當下那次同步失敗的話,就在之後第一次成功的同步做
     const folded = await runPendingFold()
-    if (folded > 0) await pushDirty(space, fetchFn, holdLogsAfter)
+    // 整理、併牌組時改過的列馬上推上去,別台才不會拿到還對不上的
+    if (folded > 0 || outcome === 'tidied') await pushDirty(space, fetchFn, holdLogsAfter)
     return folded > 0 ? { ok: true, folded } : { ok: true }
   } catch (e) {
     if (e instanceof SpaceDeletedError) {

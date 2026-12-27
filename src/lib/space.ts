@@ -282,7 +282,11 @@ async function mergeTwin(mine: Local<NoteRecord>, twin: Local<NoteRecord>, t: nu
     if (lc.suspended > tc.suspended) patch.suspended = lc.suspended
     if (Object.keys(patch).length > 0) await db.cards.update(tc.id, { ...patch, updated_at: stampAfter([tc], t), dirty: 1 })
   }
-  if (reverseOn && !twin.reversed) await db.notes.update(twin.id, { reversed: 1, updated_at: stampAfter([twin], t), dirty: 1 })
+  const patch: Partial<NoteRecord> = {
+    ...(reverseOn && !twin.reversed ? { reversed: 1 } : {}),
+    ...(!twin.example && mine.example ? { example: mine.example } : {}), // 只有這台寫了例句:一起帶過去
+  }
+  if (Object.keys(patch).length > 0) await db.notes.update(twin.id, { ...patch, updated_at: stampAfter([twin], t), dirty: 1 })
   await db.notes.update(mine.id, { deleted: 1, updated_at: stampAfter([mine], t), dirty: 1 })
   await db.cards.where('note_id').equals(mine.id)
     .modify((c) => { c.deleted = 1; c.updated_at = stampAfter([c], t); c.dirty = 1 })
@@ -335,9 +339,8 @@ export async function foldIntoSameNameDecks(localDeckIds: Set<string>): Promise<
             .modify((c) => { c.deck_id = target; c.updated_at = stampAfter([c], t); c.dirty = 1 })
         }
       }
-      // 比裡面併掉的字都晚:字還在同名的那副,「最近刪除的牌組」不該列出這一副(見 repo.ts 的 notesDeletedWith)
-      const merged = await db.notes.where('deck_id').equals(local.id).toArray()
-      await db.decks.update(local.id, { deleted: 1, updated_at: stampAfter([local, ...merged], t), dirty: 1 })
+      // 字都搬走或併掉了、沒有一個是跟著它刪的(2):「最近刪除的牌組」不會列出這一副(見 repo.ts 的 notesDeletedWith)
+      await db.decks.update(local.id, { deleted: 2, updated_at: stampAfter([local], t), dirty: 1 })
       folded++
     }
   })
