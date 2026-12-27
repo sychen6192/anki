@@ -10,7 +10,8 @@ import {
   createNote, enableReverseCards, moveNote, restoreCardsSuspended, restoreNote, setNotesSuspendedUndoable,
   softDeleteDeck, softDeleteNote, updateDeck, updateNote, type NoteInput,
 } from '../db/repo'
-import { exportCsv, findDuplicateNote } from '../lib/csv'
+import { rememberShare } from '../db/myShares'
+import { exportCsv, findDuplicateNote, inAddedOrder } from '../lib/csv'
 import { download } from '../lib/download'
 import { fillMissingAccents, isValidAccent, lookupAccents, normalizeAccent } from '../lib/accent'
 import { PitchAccent } from '../components/PitchAccent'
@@ -29,13 +30,14 @@ import { SpeakerIcon } from '../components/SpeakerIcon'
 import { PageHeader } from '../components/PageHeader'
 import { ActionSheet, Sheet } from '../components/Sheet'
 import { useConfirm } from '../components/Confirm'
+import { ShareLinks } from '../components/ShareLinks'
 import { keyboardFocused, ListSection, Switch, useToast } from '../components/controls'
 import {
   CheckIcon, ChevronRightIcon, DownloadIcon, MoreIcon, PlayIcon, PlusIcon, SearchIcon, SelectIcon, ShareIcon,
   SlidersIcon, SortIcon, SparklesIcon, TrashIcon, CloseIcon, FileIcon,
 } from '../components/icons'
 import type { CardSuspended, NoteRecord } from '../../shared/types'
-import { MAX_FIELD_CHARS } from '../../shared/limits'
+import { MAX_FIELD_CHARS, SHARE_DAYS } from '../../shared/limits'
 import './deck.css'
 
 const EMPTY = { expression: '', reading: '', meaning: '', reversed: false, accent: '', example: '' } satisfies NoteInput
@@ -538,9 +540,12 @@ export default function DeckDetail() {
     setShareOpen(true)
     try {
       setShareMsg(`上傳 ${notes.length} 個字…`)
-      const code = await createShare(deck.name, notes.map((n) => ({
+      const words = notes.length
+      const { code, token } = await createShare(deck.name, inAddedOrder(notes).map((n) => ({
         expression: n.expression, reading: n.reading, meaning: n.meaning, accent: n.accent, example: n.example,
       })))
+      // 面板關掉了也要記:連結已經在伺服器上,之後才收得回來
+      if (token !== '') await rememberShare({ code, token, deckId: deck.id, name: deck.name, words, at: Date.now() })
       if (!live()) return
       const url = shareUrlFor(location.origin, code)
       setShareLink(url)
@@ -963,7 +968,7 @@ export default function DeckDetail() {
         start={<span />}
         end={<button type="button" className="btn plain strong" onClick={closeShare}>完成</button>}>
         <div className="share-sheet" ref={shareBox} tabIndex={-1}>
-          <p className="hint">朋友打開連結就能匯入「{deck.name}」的單字，不含你的複習進度。連結半年後失效。</p>
+          <p className="hint">朋友打開連結就能匯入「{deck.name}」的單字，不含你的複習進度。連結 {SHARE_DAYS} 天後失效。</p>
           {shareLink === null ? (
             <div className="share-uploading">
               {/* 上傳中 → 失敗都寫在同一塊播報區(換字,不換節點),讀螢幕才唸得到;「重試」不放進播報區 */}
@@ -989,6 +994,10 @@ export default function DeckDetail() {
                 <button className={canNativeShare ? 'btn lg tinted' : 'btn lg'} onClick={() => void copyShareLink()}>複製連結</button>
               </div>
               {shareMsg && <p className="hint share-msg" role="status" aria-live="polite">{shareMsg}</p>}
+              <ShareLinks deckId={deck.id} onRevoked={(code) => {
+                // 收回的就是畫面上這個連結:留著也沒用了
+                if (shareLink === shareUrlFor(location.origin, code)) { closeShare(); toast.show('已收回連結') }
+              }} />
             </>
           )}
         </div>

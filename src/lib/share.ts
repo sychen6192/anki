@@ -43,10 +43,13 @@ export function normalizeSharedRows(rows: unknown): ParsedRow[] {
 /** 牌組超過伺服器收得下的大小:重試也沒用,畫面據此不顯示「重試」 */
 export class ShareTooLargeError extends Error {}
 
+/** 剛建立的分享:code 在連結裡,token 只有這台知道,收回時要用(舊版伺服器沒有,給空字串 = 收不回來) */
+export interface CreatedShare { code: string; token: string }
+
 /** 上傳牌組內容,回傳分享碼。大牌組的 JSON 有幾十 KB,行動網路上行慢 —— 能壓就壓(約剩 1/3) */
 export async function createShare(
   name: string, rows: ParsedRow[], fetchFn: typeof fetch = fetch,
-): Promise<string> {
+): Promise<CreatedShare> {
   // 沒有例句的字不帶空的欄位:幾千個字的牌組差好幾十 KB
   const json = JSON.stringify({ name, rows: rows.map(({ example, ...r }) => (example === '' ? r : { ...r, example })) })
   const headers: Record<string, string> = { 'content-type': 'application/json' }
@@ -64,9 +67,18 @@ export async function createShare(
   // 不秀「HTTP 502」:看不懂,也不知道該不該再按一次(同 syncText 的寫法)
   if (res.status >= 500) throw new Error('伺服器暫時有問題，稍後再試一次')
   if (!res.ok) throw new Error(`伺服器回應錯誤（代碼 ${res.status}）`)
-  const data = await res.json() as { code?: unknown }
+  const data = await res.json() as { code?: unknown; token?: unknown }
   if (typeof data.code !== 'string' || data.code === '') throw new Error('伺服器沒有回傳分享碼')
-  return data.code
+  return { code: data.code, token: typeof data.token === 'string' ? data.token : '' }
+}
+
+/** 收回分享的連結:之後打開只會看到「找不到這個分享」。已經過期的照樣算成功 */
+export async function revokeShare(code: string, token: string, fetchFn: typeof fetch = fetch): Promise<void> {
+  const res = await fetchFn(`/api/share/${encodeURIComponent(code)}`, { method: 'DELETE', headers: { 'x-share-token': token } })
+  if (res.ok) return
+  if (res.status === 429) throw new Error('操作得太頻繁了，等一分鐘再試')
+  if (res.status >= 500) throw new Error('伺服器暫時有問題，稍後再試一次')
+  throw new Error('這個連結收不回來，到期後會自動失效')
 }
 
 /** 分享不存在(貼錯或過期):重試也沒用,畫面據此不顯示「重試」 */

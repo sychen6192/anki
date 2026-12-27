@@ -22,6 +22,8 @@ const loadStatsPage = () => import('./pages/StatsPage')
 const loadSettingsPage = () => import('./pages/SettingsPage')
 const loadGuidePage = () => import('./pages/GuidePage')
 const loadLicensesPage = () => import('./pages/LicensesPage')
+const loadPrivacyPage = () => import('./pages/PrivacyPage')
+const loadTermsPage = () => import('./pages/TermsPage')
 
 const DeckDetail = lazyRoute(loadDeckDetail)
 const ImportPage = lazyRoute(loadImportPage)
@@ -29,6 +31,8 @@ const StatsPage = lazyRoute(loadStatsPage)
 const SettingsPage = lazyRoute(loadSettingsPage)
 const GuidePage = lazyRoute(loadGuidePage)
 const LicensesPage = lazyRoute(loadLicensesPage)
+const PrivacyPage = lazyRoute(loadPrivacyPage)
+const TermsPage = lazyRoute(loadTermsPage)
 
 // 三個分頁:每天用的「牌組」、偶爾看的「統計」、很少動的「設定」。
 // 匯入從「牌組」右上的 + 進去,說明在設定裡 —— 一年用幾次的東西不佔分頁
@@ -40,7 +44,7 @@ const TABS: Tab[] = [
   { to: '/stats', label: '統計', icon: <ChartIcon />, match: (p) => p.startsWith('/stats'), prefetch: loadStatsPage },
   {
     to: '/settings', label: '設定', icon: <GearIcon />,
-    match: (p) => p.startsWith('/settings') || p.startsWith('/guide') || p.startsWith('/licenses'),
+    match: (p) => ['/settings', '/guide', '/licenses', '/privacy', '/terms'].some((r) => p.startsWith(r)),
     prefetch: loadSettingsPage,
   },
 ]
@@ -146,6 +150,8 @@ function Shell() {
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="/guide" element={<GuidePage />} />
                 <Route path="/licenses" element={<LicensesPage />} />
+                <Route path="/privacy" element={<PrivacyPage />} />
+                <Route path="/terms" element={<TermsPage />} />
                 <Route path="*" element={<NotFound />} />
               </Routes>
             </Suspense>

@@ -4,7 +4,7 @@ import type {
   SyncPushResponse,
 } from '../shared/types'
 import { isStandardSyncKey } from '../shared/syncKey'
-import { MAX_FIELD_CHARS } from '../shared/limits'
+import { MAX_FIELD_CHARS, SHARE_DAYS } from '../shared/limits'
 import { derivedId } from '../shared/derivedId'
 
 /** 限流器(wrangler.jsonc 的 ratelimits)。每一種的次數與時間窗不同,所以各自一個綁定 */
@@ -42,6 +42,9 @@ app.onError((err, c) => {
 app.use('/api/*', async (c, next) => {
   await next()
   c.header('Cache-Control', 'no-store')
+  // 回應裡有使用者輸入的文字(分享的牌組):直接在瀏覽器打開也只當資料看。頁面的標頭在 public/_headers
+  c.header('X-Content-Type-Options', 'nosniff')
+  c.header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'")
 })
 
 app.get('/api/health', (c) => c.json({ ok: true }))
@@ -278,11 +281,12 @@ async function findIds(db: D1Database, space: string, want: IdSets, op: '=' | '!
 
 const SPACE_TABLES = ['decks', 'notes', 'cards', 'review_logs', 'settings'] as const
 
+const toHex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+const sha256 = async (text: string): Promise<string> =>
+  toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))))
+
 /** 刪除過的空間只記金鑰的雜湊:資料庫外洩也拿不到金鑰本身 */
-async function spaceHash(space: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(space))
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
-}
+const spaceHash = sha256
 
 /** 這個空間在伺服器上有沒有任何一列(舊版自訂的金鑰只能繼續用已經有資料的空間) */
 async function spaceHasRows(db: D1Database, space: string): Promise<boolean> {
@@ -615,6 +619,8 @@ app.post('/api/accent/lookup', limit('ACCENT_LIMITER', 10), async (c) => {
 // 與同步空間無關。code 8 字 × 31 種 ≈ 2^40,夠擋亂猜。
 
 const SHARE_MAX_ROWS = 5000
+/** 這個時間之前建立的分享已經失效:讀不到,下次有人建立分享時清掉 */
+const shareCutoff = (): number => Date.now() - SHARE_DAYS * 86400_000
 const SHARE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789'
 
 function genShareCode(): string {
@@ -623,6 +629,10 @@ function genShareCode(): string {
 }
 
 interface ShareRow { expression: string; reading: string; meaning: string; accent: string; example?: string }
+
+const readShare = (db: D1Database, code: string) =>
+  db.prepare('SELECT name, payload FROM shares WHERE code = ? AND created_at >= ?')
+    .bind(code, shareCutoff()).first<{ name: string; payload: string }>()
 
 app.post('/api/share', limit('SHARE_CREATE_LIMITER', 60), async (c) => {
   // 大牌組的 JSON 上傳可觀(869 筆約 57KB),客戶端會 gzip(約剩 1/3)再送
@@ -663,18 +673,27 @@ app.post('/api/share', limit('SHARE_CREATE_LIMITER', 60), async (c) => {
   // 又不讓分享變成免費的檔案空間。中日文一個字佔 3 bytes,再往上就超過 D1 一列 2 MB 的上限
   if (payload.length > 600_000) return c.json({ error: 'payload too large' }, 400)
   const code = genShareCode()
-  // 順手清掉半年前的舊分享,表才不會被匿名寫入無限養大
-  const cutoff = Date.now() - 180 * 86400_000
+  // 收回用的憑證:只有建立的那台拿得到(拿到連結的人不能替他收回),這裡只存雜湊
+  const token = toHex(crypto.getRandomValues(new Uint8Array(16)))
   await c.env.DB.batch([
-    c.env.DB.prepare('DELETE FROM shares WHERE created_at < ?').bind(cutoff),
-    c.env.DB.prepare('INSERT INTO shares (code, name, payload, created_at) VALUES (?, ?, ?, ?)')
-      .bind(code, body.name.trim(), payload, Date.now()),
+    // 順手清掉過期的,表才不會被匿名寫入無限養大
+    c.env.DB.prepare('DELETE FROM shares WHERE created_at < ?').bind(shareCutoff()),
+    c.env.DB.prepare('INSERT INTO shares (code, name, payload, created_at, owner_hash) VALUES (?, ?, ?, ?, ?)')
+      .bind(code, body.name.trim(), payload, Date.now(), await sha256(token)),
   ])
-  return c.json({ code })
+  return c.json({ code, token })
 })
 
-const escapeHtml = (s: string) =>
-  s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!))
+// 收回分享。已經不在了(過期、重送)照樣回成功;憑證不對一律 403
+app.delete('/api/share/:code', limit('SHARE_READ_LIMITER', 60), async (c) => {
+  const row = await c.env.DB.prepare('SELECT owner_hash FROM shares WHERE code = ?')
+    .bind(c.req.param('code')).first<{ owner_hash: string | null }>()
+  if (row === null) return c.json({ ok: true })
+  const token = c.req.header('x-share-token') ?? ''
+  if (token === '' || row.owner_hash !== await sha256(token)) return c.json({ error: 'forbidden' }, 403)
+  await c.env.DB.prepare('DELETE FROM shares WHERE code = ?').bind(c.req.param('code')).run()
+  return c.json({ ok: true })
+})
 
 // 分享連結貼到 LINE/Discord 時要有像樣的預覽:/import 先進 worker,
 // 有 share 參數就把牌組名與筆數塞進 og: 標籤,其餘原樣回 SPA shell。
@@ -684,22 +703,22 @@ app.get('/import', async (c) => {
   if (code === undefined || code === '') return shell
   // 打開分享連結是一般的換頁,超過額度不回 429 錯誤頁:照樣給頁面,只是不查預覽(頁面自己讀分享時才會被擋)
   if (await overLimit(c, 'SHARE_READ_LIMITER')) return shell
-  const row = await c.env.DB.prepare('SELECT name, payload FROM shares WHERE code = ?')
-    .bind(code).first<{ name: string; payload: string }>().catch(() => null)
+  const row = await readShare(c.env.DB, code).catch(() => null)
   if (row === null) return shell
   const count = (JSON.parse(row.payload) as unknown[]).length
-  const meta =
-    `<meta property="og:title" content="${escapeHtml(row.name)} — 字卡牌組分享">` +
-    `<meta property="og:description" content="${count} 個單字，點開直接匯入">` +
-    `<meta property="og:type" content="website">`
+  // 頁面本來就有 App 的 og 標籤(index.html):換掉內容,不要再加一組 —— 預覽多半只看第一個
+  const set = (content: string) => ({ element(el: Element) { el.setAttribute('content', content) } })
   return new HTMLRewriter()
-    .on('head', { element(el) { el.append(meta, { html: true }) } })
+    .on('meta[property="og:title"]', set(`${row.name} — 字卡牌組分享`))
+    .on('meta[property="og:description"]', set(`${count} 個單字，點開直接匯入`))
+    .on('head', {
+      element(el) { el.append(`<meta property="og:image" content="${new URL('/pwa-512x512.png', c.req.url)}">`, { html: true }) },
+    })
     .transform(shell)
 })
 
 app.get('/api/share/:code', limit('SHARE_READ_LIMITER', 60), async (c) => {
-  const row = await c.env.DB.prepare('SELECT name, payload FROM shares WHERE code = ?')
-    .bind(c.req.param('code')).first<{ name: string; payload: string }>()
+  const row = await readShare(c.env.DB, c.req.param('code'))
   if (row === null) return c.json({ error: 'not found' }, 404)
   return c.json({ name: row.name, rows: JSON.parse(row.payload) })
 })

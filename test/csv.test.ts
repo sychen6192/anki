@@ -140,6 +140,14 @@ describe('exportCsv', () => {
     expect(csv).toContain('犬,いぬ,狗,2')
     expect(csv).not.toContain('猫')
   })
+
+  it('照加進來的先後,不是資料庫裡隨機的 id 順序', () => {
+    const note = (id: string, expression: string, updated_at: number) => (
+      { id, deck_id: 'd', expression, reading: '', meaning: 'm', accent: '', example: '', reversed: 0, updated_at, deleted: 0 } satisfies NoteRecord)
+    const notes = [note('a', '三', 3), note('b', '一', 1), note('c', '二', 2)]
+    expect(parseCsv(exportCsv(notes)).slice(1).map((r) => r[0])).toEqual(['一', '二', '三'])
+    expect(notes.map((n) => n.expression)).toEqual(['三', '一', '二']) // 不動到畫面上那一份
+  })
 })
 
 describe('decodeCsvBytes', () => {

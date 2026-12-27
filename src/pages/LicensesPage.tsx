@@ -1,6 +1,7 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState } from 'react'
 import { PageHeader } from '../components/PageHeader'
 import { ListSection } from '../components/controls'
+import { ExternalLink } from '../components/ExternalLink'
 import { ChevronDownIcon } from '../components/icons'
 import { Loading } from '../components/Loading'
 import { loadLicenses, reflow, type LicensesFile, type PackageNotice } from '../lib/licenses'
@@ -93,10 +94,6 @@ export default function LicensesPage() {
 
 function packageDetail(p: PackageNotice): string {
   return [p.version, p.license, p.bundledIn && `包在 ${p.bundledIn} 裡`].filter(Boolean).join(' · ')
-}
-
-function ExternalLink({ href, children }: { href: string; children: ReactNode }) {
-  return <a className="inline-link" href={href} target="_blank" rel="noreferrer">{children}</a>
 }
 
 /** 一列可以點開的授權:名稱、版本與授權代號,點開是專案網址與條款全文 */

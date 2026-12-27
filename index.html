@@ -5,21 +5,25 @@
     <!-- viewport-fit=cover:沒有它,iOS 上所有 env(safe-area-inset-*) 都是 0 -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>字卡</title>
+    <meta name="description" content="日文單字卡：在快忘記的時候再複習一次。有重音和例句，離線也能背，手機和電腦同步，不用註冊。" />
+    <!-- 連結貼到 LINE、Discord 時的預覽;分享牌組的連結由 worker 換成那副牌組的名稱(見 worker/index.ts 的 /import) -->
+    <meta property="og:site_name" content="字卡" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="zh_TW" />
+    <meta property="og:title" content="字卡：每天背一點日文單字" />
+    <meta property="og:description" content="在快忘記的時候再複習一次。有重音和例句，離線也能背，手機和電腦同步，不用註冊。" />
+    <!-- iPhone 加到主畫面時的名稱:不照當下那一頁的標題 -->
+    <meta name="apple-mobile-web-app-title" content="字卡" />
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f2f7" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000" />
-    <script>
-      // 在 bundle 載入前就套好深淺色(規則同 src/lib/theme.ts):深色模式冷啟動不會先閃一下淺色
-      try {
-        var pref = localStorage.getItem('theme')
-        var dark = pref === 'dark' || (pref !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
-        document.documentElement.dataset.theme = dark ? 'dark' : 'light'
-      } catch (e) {}
-    </script>
+    <!-- 先套好深淺色再畫第一格。頁面裡不能寫 inline script,會被 public/_headers 的 CSP 擋掉 -->
+    <script src="/theme-init.js"></script>
     <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48.png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon-180x180.png" />
   </head>
   <body>
     <div id="root"></div>
+    <noscript>字卡需要 JavaScript 才能執行，請在瀏覽器的設定裡打開。</noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

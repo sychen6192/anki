@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
   ShareNotFoundError, ShareTooLargeError, createShare, fetchShare, isInAppBrowser, isStandaloneApp, isTouchDevice, normalizeSharedRows,
-  parseShareCode, shareUrlFor, storageSeparateFromApp,
+  parseShareCode, revokeShare, shareUrlFor, storageSeparateFromApp,
 } from '../src/lib/share'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -65,9 +65,9 @@ describe('createShare', () => {
         (init!.body as Blob).stream().pipeThrough(new DecompressionStream('gzip')),
       ).text()
       seen = { url: String(url), method: init!.method, headers, json: JSON.parse(text) }
-      return new Response(JSON.stringify({ code: 'abcd2345' }))
+      return new Response(JSON.stringify({ code: 'abcd2345', token: 'secret' }))
     }) as typeof fetch
-    expect(await createShare('日文', rows, fetchFn)).toBe('abcd2345')
+    expect(await createShare('日文', rows, fetchFn)).toEqual({ code: 'abcd2345', token: 'secret' })
     expect(seen!.url).toBe('/api/share')
     expect(seen!.method).toBe('POST')
     expect(seen!.headers['x-body-gzip']).toBe('1')
@@ -92,7 +92,8 @@ describe('createShare', () => {
       seen = { headers: init!.headers as Record<string, string>, body: init!.body }
       return new Response(JSON.stringify({ code: 'plain234' }))
     }) as typeof fetch
-    expect(await createShare('日文', rows, fetchFn)).toBe('plain234')
+    // 還沒更新的伺服器沒有 token
+    expect(await createShare('日文', rows, fetchFn)).toEqual({ code: 'plain234', token: '' })
     expect(seen!.headers['x-body-gzip']).toBeUndefined()
     expect(JSON.parse(seen!.body as string)).toEqual({ name: '日文', rows })
   })
@@ -121,6 +122,23 @@ describe('createShare', () => {
     const err = await createShare('A', rows, reply(502, '')).catch((e) => e)
     expect(err).toBeInstanceOf(Error)
     expect(err).not.toBeInstanceOf(ShareTooLargeError)
+  })
+})
+
+describe('revokeShare', () => {
+  it('帶著憑證 DELETE;失敗時講人話', async () => {
+    let seen: { url: string; init?: RequestInit } | null = null
+    const ok = (async (url: unknown, init?: RequestInit) => {
+      seen = { url: String(url), init }
+      return new Response('{"ok":true}')
+    }) as typeof fetch
+    await revokeShare('abcd2345', 'secret', ok)
+    expect(seen!.url).toBe('/api/share/abcd2345')
+    expect(seen!.init).toMatchObject({ method: 'DELETE', headers: { 'x-share-token': 'secret' } })
+    const status = (n: number) => (async () => new Response('', { status: n })) as typeof fetch
+    await expect(revokeShare('x', 'y', status(403))).rejects.toThrow('到期後會自動失效')
+    await expect(revokeShare('x', 'y', status(429))).rejects.toThrow('太頻繁')
+    await expect(revokeShare('x', 'y', status(502))).rejects.toThrow('稍後再試')
   })
 })
 

@@ -40,6 +40,43 @@ describe('/api/share', () => {
     expect((await create({ name: '大', rows: big })).status).toBe(200)
   })
 
+  it('收回:只有建立的人拿著的憑證收得回來,收回後連結就打不開', async () => {
+    const { code, token } = await (await create({ name: '收回', rows })).json<{ code: string; token: string }>()
+    expect(token).toMatch(/^[0-9a-f]{32}$/)
+    // 資料庫裡只有雜湊
+    const stored = await env.DB.prepare('SELECT owner_hash FROM shares WHERE code = ?').bind(code).first<{ owner_hash: string }>()
+    expect(stored!.owner_hash).not.toContain(token)
+    const revoke = (headers: Record<string, string>) => app.request(`/api/share/${code}`, { method: 'DELETE', headers }, env)
+    expect((await revoke({})).status).toBe(403)
+    expect((await revoke({ 'x-share-token': 'f'.repeat(32) })).status).toBe(403)
+    expect((await app.request(`/api/share/${code}`, {}, env)).status).toBe(200)
+    expect((await revoke({ 'x-share-token': token })).status).toBe(200)
+    expect((await app.request(`/api/share/${code}`, {}, env)).status).toBe(404)
+    // 重送(回應在路上掉了)照樣成功
+    expect((await revoke({ 'x-share-token': token })).status).toBe(200)
+  })
+
+  it('以前的分享沒有憑證:誰都收不回來(包括空的憑證),照舊到期清掉', async () => {
+    await env.DB.prepare('INSERT INTO shares (code, name, payload, created_at) VALUES (?, ?, ?, ?)')
+      .bind('oldshare', '舊', JSON.stringify(rows), Date.now()).run()
+    const res = await app.request('/api/share/oldshare', { method: 'DELETE', headers: { 'x-share-token': 'null' } }, env)
+    expect(res.status).toBe(403)
+    expect((await app.request('/api/share/oldshare', {}, env)).status).toBe(200)
+  })
+
+  it('過了 180 天就失效;下次有人建立分享時清掉', async () => {
+    const day = 86400_000
+    const insert = (code: string, age: number) => env.DB.prepare('INSERT INTO shares (code, name, payload, created_at) VALUES (?, ?, ?, ?)')
+      .bind(code, 'n', JSON.stringify(rows), Date.now() - age).run()
+    await insert('expired1', 180 * day + 1000)
+    await insert('almost01', 180 * day - 60_000)
+    expect((await app.request('/api/share/expired1', {}, env)).status).toBe(404)
+    expect((await app.request('/api/share/almost01', {}, env)).status).toBe(200)
+    await create({ name: 'n', rows })
+    const left = await env.DB.prepare("SELECT code FROM shares WHERE code IN ('expired1', 'almost01')").all<{ code: string }>()
+    expect(left.results.map((r) => r.code)).toEqual(['almost01'])
+  })
+
   it('不存在的 code 回 404', async () => {
     const got = await app.request('/api/share/nosuchcode', {}, env)
     expect(got.status).toBe(404)

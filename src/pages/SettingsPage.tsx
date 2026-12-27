@@ -13,6 +13,7 @@ import {
   getSyncSpace, hasLocalData, leaveSyncSpace, normalizeSyncKey, setSyncSpace,
 } from '../lib/space'
 import { isStandardSyncKey } from '../../shared/syncKey'
+import { SHARE_DAYS } from '../../shared/limits'
 import { cloudDeleteText, errorText, humanizeSyncError, spaceProblemText, syncMessage } from '../lib/syncText'
 import { isTouchDevice } from '../lib/share'
 import { canReadClipboard, readClipboardText } from '../lib/clipboard'
@@ -21,13 +22,19 @@ import { applyFsrsSettings } from '../lib/fsrs'
 import { readAutoSpeak, writeAutoSpeak } from '../lib/speak'
 import { clampRetention, getFsrsSettings, saveFsrsSettings, MAX_RETENTION_PCT, MIN_RETENTION_PCT } from '../lib/fsrsSettings'
 import { buildTrainingSet, optimizeParameters, MIN_REVIEWS_TO_OPTIMIZE, RECOMMENDED_REVIEWS } from '../lib/fsrsOptimizer'
+import { APP_VERSION, diagnostics, reportMail, SUPPORT_EMAIL } from '../lib/about'
+import { listMyShares } from '../db/myShares'
 import { useBusy } from '../lib/useBusy'
 import { isImeKey } from '../lib/formKeys'
 import { PageHeader } from '../components/PageHeader'
 import { ListSection, Segmented, softDisabled, Switch } from '../components/controls'
 import { ActionSheet, Sheet } from '../components/Sheet'
 import { useConfirm } from '../components/Confirm'
-import { AlertIcon, BookIcon, CheckIcon, ChevronRightIcon, DownloadIcon, FileIcon, KeyIcon, SyncIcon, UploadIcon } from '../components/icons'
+import { ShareLinks } from '../components/ShareLinks'
+import {
+  AlertIcon, BookIcon, CheckIcon, ChevronRightIcon, CodeIcon, DownloadIcon, FileIcon, KeyIcon, LinkIcon, MailIcon, ShieldIcon, SyncIcon,
+  UploadIcon,
+} from '../components/icons'
 import './settings.css'
 
 const THEME_OPTIONS = [['system', '跟隨系統'], ['light', '淺色'], ['dark', '深色']] as const
@@ -97,6 +104,10 @@ export default function SettingsPage() {
   // (主畫面 App 又沒有一般下載可以退),所以先準備好檔案,再讓人按「儲存備份檔」
   const [backupFile, setBackupFile] = useState<{ name: string; text: string; kb: number; at: number } | null>(null)
   const [resetMsg, setResetMsg] = useState<Status>(NO_STATUS)
+  const shareCount = useLiveQuery(() => listMyShares().then((s) => s.length), []) ?? 0
+  const [sharesOpen, setSharesOpen] = useState(false)
+  // 信件連結要是真的 <a href>(長按可以複製地址、點了不必等),所以環境資訊先備好
+  const mailInfo = useLiveQuery(() => (SUPPORT_EMAIL === '' ? '' : diagnostics()), []) ?? ''
   // 這頁的動作共用一把鎖:清空本機、還原備份、最佳化參數都跑得久,不該在另一個跑到一半時插隊
   const [busy, run] = useBusy()
   const confirm = useConfirm()
@@ -167,7 +178,7 @@ export default function SettingsPage() {
       const next = { ...fsrs, w, optimized_at: Date.now(), optimized_reviews: set.reviews }
       await saveFsrsSettings(next)
       applyFsrsSettings(next)
-      setFsrsMsg(okMsg(`完成：用了 ${set.reviews} 次複習紀錄，新參數已存檔並同步`))
+      setFsrsMsg(okMsg(`完成：用 ${set.reviews} 次複習紀錄算出新參數，之後的複習會照它排`))
       requestSync()
     } catch (e) {
       setFsrsMsg(failMsg(`最佳化失敗：${e instanceof Error ? e.message : String(e)}`))
@@ -691,14 +702,46 @@ export default function SettingsPage() {
         </label>
       </ListSection>
 
-      <ListSection header="說明" withIcons>
+      {/* 沒分享過的人不必看到這一塊 */}
+      {shareCount > 0 && (
+        <ListSection header="分享" withIcons>
+          <button type="button" className="row" aria-haspopup="dialog" onClick={() => setSharesOpen(true)}>
+            <span className="row-icon"><LinkIcon size={17} /></span>
+            <span className="row-main"><span className="row-title">分享過的牌組</span></span>
+            <span className="row-value">{shareCount} 個連結</span>
+            <span className="row-chevron"><ChevronRightIcon /></span>
+          </button>
+        </ListSection>
+      )}
+
+      <ListSection header="關於" withIcons footer={APP_VERSION === '' ? undefined : `版本 ${APP_VERSION}`}>
         <Link to="/guide" className="row">
           <span className="row-icon"><BookIcon size={17} /></span>
           <span className="row-main"><span className="row-title">使用說明</span></span>
           <span className="row-chevron"><ChevronRightIcon /></span>
         </Link>
-        <Link to="/licenses" className="row">
+        {SUPPORT_EMAIL !== '' && (
+          <a className="row" href={reportMail(mailInfo)}>
+            <span className="row-icon"><MailIcon size={17} /></span>
+            <span className="row-main">
+              <span className="row-title">回報問題</span>
+              {/* 電腦上沒設郵件程式時點了沒反應:看得到地址,可以自己寄 */}
+              <span className="row-subtitle">{SUPPORT_EMAIL}</span>
+            </span>
+          </a>
+        )}
+        <Link to="/privacy" className="row">
+          <span className="row-icon"><ShieldIcon size={17} /></span>
+          <span className="row-main"><span className="row-title">隱私權政策</span></span>
+          <span className="row-chevron"><ChevronRightIcon /></span>
+        </Link>
+        <Link to="/terms" className="row">
           <span className="row-icon"><FileIcon size={17} /></span>
+          <span className="row-main"><span className="row-title">使用條款</span></span>
+          <span className="row-chevron"><ChevronRightIcon /></span>
+        </Link>
+        <Link to="/licenses" className="row">
+          <span className="row-icon"><CodeIcon size={17} /></span>
           <span className="row-main"><span className="row-title">授權與資料來源</span></span>
           <span className="row-chevron"><ChevronRightIcon /></span>
         </Link>
@@ -728,6 +771,7 @@ export default function SettingsPage() {
           <div className="key-sheet">
             <p className="key-intro">
               資料目前只存在這台。開始同步後，這台的牌組與紀錄會上傳到你的私人空間；其他裝置輸入同一組金鑰就會同步在一起，不用註冊帳號。
+              上傳哪些資料、怎麼刪除，寫在<Link to="/privacy" className="inline-link">隱私權政策</Link>。
             </p>
             <button type="button" className="btn lg" disabled={busy} onClick={() => void startNewSync()}>
               產生新金鑰並開始同步
@@ -784,12 +828,19 @@ export default function SettingsPage() {
             <ListSection footer="停止後這台的資料留著，只是不再同步；雲端那份也還在。">
               <button type="button" className="row destructive" {...softDisabled(busy, () => void stopSync())}>停止同步</button>
             </ListSection>
-            <ListSection footer="雲端上這組金鑰的資料會全部刪掉，這台的資料留著、改成只存在這台；其他裝置也會停止同步。分享出去的牌組連結不受影響，180 天後自動失效。">
+            <ListSection footer="雲端上這組金鑰的資料會全部刪掉，這台的資料留著、改成只存在這台；其他裝置也會停止同步。分享出去的牌組連結不受影響，要另外收回。">
               <button type="button" className="row destructive"
                 {...softDisabled(busy, () => void deleteCloud(currentSpace ?? '', true))}>刪除雲端資料</button>
             </ListSection>
           </div>
         )}
+      </Sheet>
+
+      <Sheet open={sharesOpen} onClose={() => setSharesOpen(false)} title="分享過的牌組"
+        start={<span />}
+        end={<button type="button" className="btn plain strong" onClick={() => setSharesOpen(false)}>完成</button>}>
+        <p className="hint">收回之後，連結就打不開了；沒收回的 {SHARE_DAYS} 天後失效。</p>
+        <ShareLinks />
       </Sheet>
 
       <ActionSheet open={adoptChoice !== null} onClose={() => setAdoptChoice(null)}

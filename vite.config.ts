@@ -1,8 +1,21 @@
+import { execFileSync } from 'node:child_process'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 import { thirdPartyLicenses } from './vite-plugins/thirdPartyLicenses'
 import { LICENSES_FILE } from './src/lib/licenses'
+
+// 版本 = 最後一個 commit 的日期與短碼:每次上線都不一樣,不必記得手動改號碼,
+// 使用者回報問題時也對得出是哪一版。設定頁顯示它(見 src/lib/about.ts)
+function appVersion(): string {
+  try {
+    const [date, hash] = execFileSync('git', ['log', '-1', '--format=%cs %h', '--abbrev=7'], { encoding: 'utf8' }).trim().split(' ')
+    return `${date.replaceAll('-', '.')}（${hash}）`
+  } catch {
+    return '' // 不是從 git 打包的(例如下載的 zip):不顯示版本
+  }
+}
+process.env.VITE_APP_VERSION ??= appVersion()
 
 // 「授權與資料來源」頁的套件清單:照主程式、web worker 實際打包的模組產生(見 vite-plugins/thirdPartyLicenses.ts)
 const licenses = thirdPartyLicenses()
@@ -25,7 +38,7 @@ export default defineConfig({
         id: '/',
         name: '字卡',
         short_name: '字卡',
-        description: '以 FSRS 排程的日文單字閃卡,離線可用、跨裝置同步',
+        description: '日文單字卡：在快忘記的時候再複習一次。有重音和例句，離線也能背，手機和電腦同步，不用註冊。',
         lang: 'zh-TW',
         start_url: '/',
         scope: '/',

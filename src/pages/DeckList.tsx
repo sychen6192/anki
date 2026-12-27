@@ -177,7 +177,7 @@ export default function DeckList() {
 
   return (
     <>
-      <PageHeader title="牌組" actions={
+      <PageHeader title="牌組" docTitle="" actions={
         <button className="icon-btn" aria-label="新增牌組或匯入" aria-haspopup="dialog" onClick={() => setMenuOpen(true)}><PlusIcon /></button>
       } />
 

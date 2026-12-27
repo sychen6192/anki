@@ -125,6 +125,8 @@ describe('API 回應不快取', () => {
     for (const res of [await summary(K), await pull(K), await summary(OTHER), await pull(OTHER), await summary('test'),
       await app.request('/api/health', {}, env)]) {
       expect(res.headers.get('cache-control')).toBe('no-store')
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff')
+      expect(res.headers.get('content-security-policy')).toContain("default-src 'none'")
     }
   })
 })

@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { APP_VERSION, reportMail, SUPPORT_EMAIL } from '../lib/about'
 
 interface Props {
   children: ReactNode
@@ -40,6 +41,12 @@ export class ErrorBoundary extends Component<Props, State> {
           <button className="btn secondary" onClick={() => { window.location.href = '/' }}>回牌組</button>
           {/* 牌組頁本身就壞掉時,從這裡去設定頁用「從備份還原」「清空這台並重新下載」 */}
           <button className="btn secondary" onClick={() => { window.location.href = '/settings' }}>前往設定</button>
+          {/* 這時資料庫可能也讀不到:只附版本、瀏覽器和錯誤本身 */}
+          {SUPPORT_EMAIL !== '' && (
+            <a className="btn plain" href={reportMail([
+              `版本：${APP_VERSION}`, `瀏覽器：${navigator.userAgent}`, `頁面：${window.location.pathname}`, `錯誤：${this.state.error.message}`,
+            ].join('\n'))}>回報問題</a>
+          )}
         </div>
         {/* 英文的錯誤訊息是給回報問題用的:放在按鈕後面,不擋在安撫的話和「重新載入」中間 */}
         <p className="hint crash-detail-label">錯誤內容（回報問題時可以附上）：</p>

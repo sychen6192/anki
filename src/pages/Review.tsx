@@ -10,6 +10,7 @@ import {
   ArchiveIcon, CheckIcon, CloseIcon, MoreIcon, PencilIcon, SkipIcon, UndoIcon,
 } from '../components/icons'
 import { Loading } from '../components/Loading'
+import { useDocTitle } from '../components/PageHeader'
 import { ActionSheet, Sheet } from '../components/Sheet'
 import { db } from '../db/db'
 import { sortDecks } from '../lib/deckOrder'
@@ -96,6 +97,7 @@ export default function Review() {
   const navigate = useNavigate()
   // /review/all:所有牌組合成一次。到期卡跨牌組依 due 排,新卡各牌組照自己的每日上限
   const allMode = deckId === 'all'
+  useDocTitle('複習')
   const [menuOpen, setMenuOpen] = useState(false)
   const [current, setCurrent] = useState<{ card: CardRecord; note: NoteRecord; deckName: string | null } | null>(null)
   const [sessionName, setSessionName] = useState<string | null>(null)

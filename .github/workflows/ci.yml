@@ -61,7 +61,16 @@ jobs:
           cache: npm
       - run: npm ci
       # 先打包:打包失敗就不碰資料庫
-      - run: npm run build
+      - name: 打包
+        env:
+          # 隱私權政策、回報問題、檢舉用的聯絡方式(repository variables,不是 secret);沒設就不顯示,見 README「版本與聯絡方式」
+          VITE_SUPPORT_EMAIL: ${{ vars.SUPPORT_EMAIL }}
+          VITE_OPERATOR_NAME: ${{ vars.OPERATOR_NAME }}
+        run: |
+          if [ -z "$VITE_SUPPORT_EMAIL" ]; then
+            echo "::warning::還沒設定 repository variable SUPPORT_EMAIL:隱私權政策不會有聯絡方式,App 裡也沒有「回報問題」"
+          fi
+          npm run build
       # 再套 migration,最後才換上新版:新版程式碼會用到新表新欄位,schema 必須先到位。
       # 這段時間是舊版跑在新 schema 上,所以 migration 只能做加法(見 README)。
       # CI 裡 wrangler 的「資料庫可能暫停服務,繼續?」會自動回答 yes

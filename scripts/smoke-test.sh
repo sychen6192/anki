@@ -22,13 +22,16 @@ if [[ "$health" != *'"ok":true'* ]]; then
   exit 1
 fi
 
-# 2) 頁面要帶 COOP/COEP:FSRS optimizer 需要 SharedArrayBuffer,少了 public/_headers 就跑不起來
-headers=$(curl -sS --max-time 10 -D - -o /dev/null "$base/")
-for h in 'cross-origin-opener-policy: same-origin' 'cross-origin-embedder-policy: require-corp'; do
-  if ! grep -qi "^$h" <<<"$headers"; then
-    echo "✗ $base/ 缺少標頭 $h" >&2
-    exit 1
-  fi
+# 2) 頁面要帶 public/_headers 的標頭:少了 COOP/COEP,FSRS optimizer 拿不到 SharedArrayBuffer;少了 CSP 就沒有那層保護。
+#    /import 由 Worker 回(分享連結的預覽),另外確認
+for path in / /import; do
+  headers=$(curl -sS --max-time 10 -D - -o /dev/null "$base$path")
+  for h in 'cross-origin-opener-policy: same-origin' 'cross-origin-embedder-policy: require-corp' "content-security-policy: default-src 'self'"; do
+    if ! grep -qi "^$h" <<<"$headers"; then
+      echo "✗ $base$path 缺少標頭 $h" >&2
+      exit 1
+    fi
+  done
 done
 
-echo "✓ $base:API 路由與跨來源隔離標頭都正常"
+echo "✓ $base:API 路由與安全性標頭都正常"

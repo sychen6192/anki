@@ -263,3 +263,23 @@ export function AlertIcon({ size = 20 }: IconProps) {
     </Svg>
   )
 }
+
+/** 隱私權政策:盾牌(Feather 的 shield) */
+export function ShieldIcon({ size = 20 }: IconProps) {
+  return <Svg size={size}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" {...stroke} /></Svg>
+}
+
+/** 回報問題:信封(Feather 的 mail) */
+export function MailIcon({ size = 20 }: IconProps) {
+  return (
+    <Svg size={size}>
+      <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" {...stroke} />
+      <path d="m22 6-10 7L2 6" {...stroke} />
+    </Svg>
+  )
+}
+
+/** 開放原始碼授權:角括號(Feather 的 code) */
+export function CodeIcon({ size = 20 }: IconProps) {
+  return <Svg size={size}><path d="m16 18 6-6-6-6" {...stroke} /><path d="m8 6-6 6 6 6" {...stroke} /></Svg>
+}

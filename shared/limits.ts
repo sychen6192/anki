@@ -4,3 +4,6 @@
  * 後面整份檔案被當成同一格。
  */
 export const MAX_FIELD_CHARS = 20_000
+
+/** 分享的連結幾天後失效(伺服器之後清掉)。介面、隱私權政策寫的是同一個數字 */
+export const SHARE_DAYS = 180

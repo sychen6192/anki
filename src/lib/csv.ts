@@ -113,10 +113,17 @@ export function dedupeRows(rows: ParsedRow[], existingKeys: Set<string>): { toIm
   return { toImport, skipped }
 }
 
+/**
+ * 加進來的先後(改過的字移到後面)。資料庫讀出來是照隨機的 id 排:匯出、分享直接用的話順序全亂,
+ * 朋友匯入之後學新字的順序也跟著亂
+ */
+export const inAddedOrder = <T extends Pick<NoteRecord, 'updated_at'>>(notes: readonly T[]): T[] =>
+  [...notes].sort((a, b) => a.updated_at - b.updated_at)
+
 export function exportCsv(notes: NoteRecord[]): string {
   const csv = Papa.unparse({
     fields: ['單字', '讀音', '意思', '重音', '例句'],
-    data: notes.filter((n) => !n.deleted).map((n) => [n.expression, n.reading, n.meaning, n.accent, n.example]),
+    data: inAddedOrder(notes).filter((n) => !n.deleted).map((n) => [n.expression, n.reading, n.meaning, n.accent, n.example]),
   })
   // 開頭的 BOM 讓 Excel 認得這是 UTF-8,不然中日文會變成亂碼(自己的匯入讀得懂,會自動略過)
   return '\uFEFF' + csv.replace(/\r/g, '')

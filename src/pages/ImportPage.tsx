@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
+import { mailto, SUPPORT_EMAIL } from '../lib/about'
 import { errorText } from '../lib/syncText'
 import { db } from '../db/db'
 import { sortDecks } from '../lib/deckOrder'
@@ -62,6 +63,7 @@ function clip(s: string, n: number): string {
 }
 
 interface ShareCardProps {
+  code: string | null
   shared: SharedDeck | null; loadError: string; importError: string
   result: ImportResult | null; busy: boolean
   withReverse: boolean; onWithReverse: (v: boolean) => void; onImport: () => void
@@ -74,7 +76,7 @@ interface ShareCardProps {
 }
 
 /** 朋友分享的牌組:讀取中 → 內容與匯入鈕 → 匯入後在卡片裡直接顯示結果(按鈕收掉,不會重複匯入) */
-function ShareCard({ shared, loadError, importError, result, busy, withReverse, onWithReverse, onImport, onRetry, browserOnly, mergeInto }: ShareCardProps) {
+function ShareCard({ code, shared, loadError, importError, result, busy, withReverse, onWithReverse, onImport, onRetry, browserOnly, mergeInto }: ShareCardProps) {
   if (loadError !== '') {
     return (
       <div className="card share-card">
@@ -121,6 +123,11 @@ function ShareCard({ shared, loadError, importError, result, busy, withReverse, 
       )}
       {importError !== '' && <p className="err" role="alert">匯入失敗：{importError}</p>}
       {result !== null && <SummaryView result={result} />}
+      {SUPPORT_EMAIL !== '' && code !== null && (
+        <p className="hint share-report">
+          內容不妥或侵權？<a className="inline-link" href={mailto(SUPPORT_EMAIL, `字卡：檢舉分享的牌組 ${code}`, '（請簡單說明原因）\n')}>檢舉</a>
+        </p>
+      )}
     </div>
   )
 }
@@ -528,7 +535,7 @@ export default function ImportPage() {
 
   const sameNameDeck = shared === null ? undefined : decks.find((d) => d.name === shared.name)
   const shareCard = (
-    <ShareCard shared={shared} loadError={shareLoadErr} importError={shareImportErr} result={shareResult}
+    <ShareCard code={activeShareCode} shared={shared} loadError={shareLoadErr} importError={shareImportErr} result={shareResult}
       busy={busy} withReverse={withReverse} onWithReverse={setWithReverse} onImport={importShared}
       onRetry={shareLoadRetryable ? () => setLoadNonce((n) => n + 1) : undefined} browserOnly={showBrowserNotice}
       mergeInto={sameNameDeck === undefined ? undefined : { name: sameNameDeck.name, words: noteCounts?.get(sameNameDeck.id) ?? 0 }} />
