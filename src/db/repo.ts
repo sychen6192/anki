@@ -14,9 +14,9 @@ export interface NoteInput {
 
 const now = () => Date.now()
 
-export async function createDeck(name: string): Promise<DeckRecord> {
+export async function createDeck(name: string, newPerDay = 20): Promise<DeckRecord> {
   const deck: Local<DeckRecord> = {
-    id: crypto.randomUUID(), name: name.trim(), new_per_day: 20,
+    id: crypto.randomUUID(), name: name.trim(), new_per_day: newPerDay,
     updated_at: now(), deleted: 0, dirty: 1,
   }
   await db.decks.add(deck)

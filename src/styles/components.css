@@ -239,6 +239,9 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .segmented button:disabled { cursor: default; }
 .segmented button:disabled:not([aria-checked="true"]) { opacity: var(--disabled-opacity); }
 @media (max-width: 340px) { .segmented button { font-size: var(--fs-footnote); padding: 0 4px; } }
+.row .segmented { flex: 1; }
+/* 前面有標題的:只佔右邊,寬的畫面不會拉得太長 */
+.row-title + .segmented { max-width: 240px; margin-left: auto; }
 
 /* ---------- 開關 ----------
    選擇器寫成 input[type="checkbox"].switch:要蓋過上面 input[type="checkbox"] { width: auto } */

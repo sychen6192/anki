@@ -62,7 +62,7 @@ test('每天提醒:打開之後收得到,張數和首頁一樣;別台背過的�
   await phone.getByLabel('提醒時間').fill('07:30')
   await expect.poll(() => requests.at(-1)).toMatch(/^PUT .*"time":"07:30","tz":"Asia\/Taipei"/)
   // 頁面開著:照樣跳通知,只是不出聲
-  expect(await receivePush(phone)).toEqual({ title: '今天還有 20 張', body: '點一下就開始複習。', silent: true })
+  expect(await receivePush(phone)).toEqual({ title: '今天還有 10 張', body: '點一下就開始複習。', silent: true })
 
   // 電腦上背了一張,手機沒有再打開過
   const laptop = await app.open(`/`)
@@ -72,7 +72,7 @@ test('每天提醒:打開之後收得到,張數和首頁一樣;別台背過的�
   await laptop.getByRole('link', { name: '開始複習' }).click()
   await rate(laptop, '簡單')
   await syncNow(laptop)
-  expect(await receivePush(phone)).toMatchObject({ title: '今天還有 19 張', body: '今天複習了 1 次，接著把剩下的背完。' })
+  expect(await receivePush(phone)).toMatchObject({ title: '今天還有 9 張', body: '今天複習了 1 次，接著把剩下的背完。' })
 
   // 重新整理之後還是開著;關掉就通知伺服器刪掉
   await phone.reload()

@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { db, type Local } from '../src/db/db'
 import {
-  cardOverview, cardsOfLogs, countNewCards, currentStreak, decksToday, LEECH_LAPSES, leeches, queueCandidates,
+  cardOverview, cardsOfLogs, countNewCards, currentStreak, decksToday, LEECH_LAPSES, leeches, newPerDay, queueCandidates,
   reviewLogsOf, reviewStats, reviewStatsOf, todayReviewLogs,
 } from '../src/db/queries'
 import { State } from '../src/lib/fsrs'
@@ -113,6 +113,9 @@ describe('索引查詢和整張表一起算的結果一樣', () => {
           .toEqual(deckQueue(d.id, d.new_per_day + extra, cards, todayLogs, NOW))
       }
     }
+    // 現在一天會出幾張新卡:照上限,快學完的只算剩下的
+    expect(await newPerDay(decks)).toBe(decks.reduce((sum, d) => sum + Math.min(d.new_per_day,
+      cards.filter((c) => c.deck_id === d.id && !c.deleted && !c.suspended && c.state === State.New).length), 0))
     const live = new Set(decks.map((d) => d.id))
     expect(await countNewCards([...live])).toBe(
       cards.filter((c) => live.has(c.deck_id) && !c.deleted && !c.suspended && c.state === State.New).length)

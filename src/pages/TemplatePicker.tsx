@@ -1,17 +1,21 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { useLiveQuery } from 'dexie-react-hooks'
 import { importRows } from '../db/importRows'
+import { newPerDay } from '../db/queries'
 import { DECK_TEMPLATES, TEMPLATE_GROUPS, templateDeck, templateRows, type DeckTemplate } from '../data/templates'
 import type { ParsedRow } from '../lib/csv'
+import { cardsPerDayInAMonth } from '../lib/fsrs'
 import { requestSync } from '../lib/sync'
 import { errorText } from '../lib/syncText'
 import { SummaryView, summaryText, type ImportResult } from '../components/ImportResult'
 import { Sheet } from '../components/Sheet'
-import { keyboardFocused, ListSection, softDisabled, Switch, useAnnouncer } from '../components/controls'
+import { keyboardFocused, ListSection, Segmented, softDisabled, Switch, useAnnouncer } from '../components/controls'
 import { CheckIcon, ChevronRightIcon } from '../components/icons'
 import type { DeckRecord } from '../../shared/types'
 
-const NEW_PER_DAY = 20
+const PACES = [['5', '5'], ['10', '10'], ['20', '20'], ['30', '30']] as const
+type Pace = (typeof PACES)[number][0]
 
 /** 面板裡的單字表:加進來之前先看有哪些字 */
 function WordList({ rows }: { rows: ParsedRow[] }) {
@@ -42,11 +46,16 @@ interface DetailProps {
   /** 正在匯入這一副 / 有別的匯入正在跑 */
   importing: boolean; busy: boolean
   withReverse: boolean; onWithReverse: (v: boolean) => void
+  pace: Pace; onPace: (v: Pace) => void
+  /** 其他牌組現在一天會出幾個新字 */
+  others: number
   focusLink: boolean
   onImport: () => void
 }
 
-function TemplateDetail({ t, added, result, error, importing, busy, withReverse, onWithReverse, focusLink, onImport }: DetailProps) {
+function TemplateDetail({
+  t, added, result, error, importing, busy, withReverse, onWithReverse, pace, onPace, others, focusLink, onImport,
+}: DetailProps) {
   const [rows, setRows] = useState<ParsedRow[] | null>(null)
   // 單字表讀不到(離線、又還沒快取好):說一聲就好,上面的「加入」照樣可以再試
   const [loadError, setLoadError] = useState('')
@@ -55,7 +64,8 @@ function TemplateDetail({ t, added, result, error, importing, busy, withReverse,
     templateRows(t).then((r) => { if (!off) setRows(r) }, (e: unknown) => { if (!off) setLoadError(errorText(e)) })
     return () => { off = true }
   }, [t])
-  const days = Math.ceil((t.count * (withReverse ? 2 : 1)) / NEW_PER_DAY)
+  const days = Math.ceil((t.count * (withReverse ? 2 : 1)) / Number(pace))
+  const total = others + Number(pace)
 
   return (
     <div className="template-detail">
@@ -63,7 +73,8 @@ function TemplateDetail({ t, added, result, error, importing, busy, withReverse,
         <p>{t.description}</p>
         {/* 一口氣看到幾十個字會以為要全部背完:講清楚每天的量與大概多久 */}
         <p className="hint">
-          {t.count} 個字，每天 {NEW_PER_DAY} {withReverse && result === undefined ? '張新卡（正、反向各算一張）' : '個新字'}，約 {days} 天學完新字
+          {t.count} 個字{added === undefined
+            && `，每天 ${pace} ${withReverse ? '張新卡（正、反向各算一張）' : '個新字'}，約 ${days} 天學完新字`}
         </p>
       </div>
       {result !== undefined ? <SummaryView result={result} focusLink={focusLink} /> : added !== undefined ? (
@@ -80,6 +91,12 @@ function TemplateDetail({ t, added, result, error, importing, busy, withReverse,
         </>
       ) : (
         <>
+          <ListSection footer={`${others > 0 ? `加上其他牌組，一天共 ${total} 個新字。` : ''}一直照這個速度學，一個月後連複習每天大約 ${cardsPerDayInAMonth(total)} 張。`}>
+            <div className="row">
+              <span className="row-title">每天新字</span>
+              <Segmented label="每天學幾個新字" value={pace} options={PACES} onChange={onPace} disabled={busy} />
+            </div>
+          </ListSection>
           <ListSection footer={t.reverseHint ?? '反向卡：看中文意思，想出日文單字。'}>
             <label className="row">
               <span className="row-main"><span className="row-title">同時建立反向卡</span></span>
@@ -109,6 +126,8 @@ export function TemplatePicker({ decks, busy, runBusy }: {
 }) {
   const [openId, setOpenId] = useState<string | null>(null)
   const [withReverse, setWithReverse] = useState(false)
+  const [pace, setPace] = useState<Pace>('10')
+  const others = useLiveQuery(() => newPerDay(decks), [decks]) ?? 0
   const [importing, setImporting] = useState<string | null>(null)
   // 按範本記:匯入途中把面板關掉再打開,照樣看得到那一副的結果或錯誤
   const [results, setResults] = useState<Readonly<Record<string, ImportResult>>>({})
@@ -127,7 +146,7 @@ export function TemplatePicker({ decks, busy, runBusy }: {
         const rows = await templateRows(t)
         const added = templateDeck(t, decks)
         // 重音附在範本裡,不必查字典:離線也能加
-        const r = await importRows(added === undefined ? { name: t.name } : { id: added.id }, rows, withReverse, null)
+        const r = await importRows(added === undefined ? { name: t.name, newPerDay: Number(pace) } : { id: added.id }, rows, withReverse, null)
         requestSync() // 匯入完成就推上雲端,不用等下次複習結束
         const result = { summary: { ...r.summary, otherSkipped: 0 }, deckId: r.deckId }
         setFocusLink(byKeyboard)
@@ -143,7 +162,7 @@ export function TemplatePicker({ decks, busy, runBusy }: {
 
   return (
     <>
-      <p className="import-intro">點一副看看有哪些字。單字都有重音、例句和翻譯；每天只出 {NEW_PER_DAY} 張新卡，其他照複習排程出現。</p>
+      <p className="import-intro">點一副看看有哪些字。單字都有重音、例句和翻譯；每天只會出一小批新字，加入時可以選幾個。</p>
       {TEMPLATE_GROUPS.map((g) => (
         <ListSection key={g.title} header={g.title} footer={g.footer}>
           {g.decks.map((d) => (
@@ -167,7 +186,7 @@ export function TemplatePicker({ decks, busy, runBusy }: {
         {t !== undefined && (
           <TemplateDetail key={t.id} t={t} added={templateDeck(t, decks)} result={results[t.id]} error={errors[t.id]}
             importing={importing === t.id} busy={busy} withReverse={withReverse} onWithReverse={setWithReverse}
-            focusLink={focusLink} onImport={() => importTemplate(t)} />
+            pace={pace} onPace={setPace} others={others} focusLink={focusLink} onImport={() => importTemplate(t)} />
         )}
         {liveRegion}
       </Sheet>

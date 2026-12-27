@@ -5,8 +5,8 @@ import { dedupeRows, noteKey, type ParsedRow } from '../lib/csv'
 import { fillMissingAccents } from '../lib/accent'
 import type { NoteRecord } from '../../shared/types'
 
-/** 匯進哪一副:已有的 id / 「以名字找到或新建」(範本、分享) / 一定新建(CSV、Anki 選了「建立新牌組」) */
-export type ImportTarget = { id: string } | { name: string } | { newName: string }
+/** 匯進哪一副:已有的 id / 「以名字找到或新建」(範本、分享;newPerDay 只用在新建的) / 一定新建(CSV、Anki 選了「建立新牌組」) */
+export type ImportTarget = { id: string } | { name: string; newPerDay?: number } | { newName: string }
 
 export interface ImportSummary {
   imported: number; skipped: ParsedRow[]
@@ -58,7 +58,7 @@ export async function importRows(
       if (d === undefined || d.deleted) throw new Error('這副牌組已經刪除了，請重新選擇')
     }
     deckId = 'id' in target ? target.id
-      : 'name' in target ? (await deckByName(target.name))?.id ?? (await createDeck(target.name)).id
+      : 'name' in target ? (await deckByName(target.name))?.id ?? (await createDeck(target.name, target.newPerDay)).id
       : (await createDeck(target.newName)).id
     // 交易裡再比一次:查字典那幾秒內,別的匯入可能已經寫進同一副
     const existing = await liveNotesOf(deckId).toArray()

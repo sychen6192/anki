@@ -1,6 +1,8 @@
 import { afterEach, describe, it, expect } from 'vitest'
-import { default_w } from 'ts-fsrs'
-import { answersLeft, applyFsrsSettings, newCardFields, rate, previewIntervals, formatInterval, State } from '../src/lib/fsrs'
+import { default_w, forgetting_curve } from 'ts-fsrs'
+import {
+  answersLeft, applyFsrsSettings, cardsPerDayInAMonth, formatInterval, newCardFields, previewIntervals, rate, State, type RatingValue,
+} from '../src/lib/fsrs'
 import type { CardRecord } from '../shared/types'
 
 const NOW = new Date('2026-07-13T12:00:00Z').getTime()
@@ -151,5 +153,47 @@ describe('answersLeft:照「普通」答完今天還要答幾次(複習畫面的
     expect(lapsed.state).toBe(State.Relearning)
     expect(answersLeft(lapsed)).toBe(1)
     expect(step(lapsed, 3, lapsed.due).state).toBe(State.Review)
+  })
+})
+
+describe('cardsPerDayInAMonth', () => {
+  it('跟照預設參數的遺忘曲線模擬一個月的結果差不多', () => {
+    const DAY = 86400_000
+    let seed = 7
+    const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+    const pick = (chances: number[]) => {
+      let r = random()
+      const i = chances.findIndex((c) => (r -= c) < 0)
+      return i < 0 ? chances.length - 1 : i
+    }
+    /** FSRS 官方模擬器的預設:新字第一次怎麼評(重來…簡單)、想得起來時怎麼評(困難…簡單) */
+    const FIRST = [0.24, 0.094, 0.495, 0.171], RECALLED = [0.224, 0.631, 0.145]
+    const answer = (c: CardRecord, now: number): RatingValue => {
+      if (c.state === State.New) return (pick(FIRST) + 1) as RatingValue
+      if (c.state !== State.Review) return random() < 0.9 ? 3 : 1 // 學習步驟:幾分鐘前才看過
+      return random() < forgetting_curve([...default_w], (now - c.last_review!) / DAY, c.stability) ? (pick(RECALLED) + 2) as RatingValue : 1
+    }
+    const N = 20
+    const cards: CardRecord[] = []
+    const seen: number[] = []
+    for (let day = 0; day < 32; day++) {
+      const start = NOW + day * DAY
+      for (let i = 0; i < N; i++) cards.push(makeCard({ id: `c${cards.length}`, ...newCardFields(start) }))
+      let count = 0
+      for (const c of cards) {
+        if (c.due > start + DAY / 2) continue
+        count++
+        let now = start
+        do {
+          Object.assign(c, rate(c, answer(c, now), now).fields)
+          now = Math.max(now + 1000, c.due)
+        } while (c.due < start + DAY / 2)
+      }
+      seen.push(count)
+    }
+    expect(seen[0]).toBe(N)
+    const month = seen.slice(-5).reduce((a, b) => a + b, 0) / 5
+    expect(cardsPerDayInAMonth(N)).toBe(90)
+    expect(Math.abs(month - 90)).toBeLessThan(10)
   })
 })

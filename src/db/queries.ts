@@ -135,6 +135,13 @@ export async function countNewCards(deckIds: readonly string[]): Promise<number>
   return counts.reduce((a, b) => a + b, 0)
 }
 
+/** 這幾副現在一天會出幾張新卡:照各自的上限,快學完的只算剩下的 */
+export async function newPerDay(decks: readonly Pick<DeckRecord, 'id' | 'new_per_day'>[]): Promise<number> {
+  const counts = await db.transaction('r', db.cards, () => Promise.all(decks.map((d) =>
+    activeCards(d.id, State.New).limit(Math.max(0, d.new_per_day)).count())))
+  return counts.reduce((a, b) => a + b, 0)
+}
+
 /** 連續複習幾天(規則見 stats.ts 的 streakDays):從今天往回一天一天問索引「那天有沒有」,斷了就停 */
 export async function currentStreak(today: number): Promise<number> {
   return db.transaction('r', db.review_logs, async () => {

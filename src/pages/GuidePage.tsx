@@ -4,6 +4,7 @@ import { PageHeader } from '../components/PageHeader'
 import { MoreIcon, PlayIcon, PlusIcon, SearchIcon, UndoIcon } from '../components/icons'
 import { SpeakerIcon } from '../components/SpeakerIcon'
 import { LEECH_LAPSES } from '../db/queries'
+import { cardsPerDayInAMonth } from '../lib/fsrs'
 import { useInstall } from '../lib/install'
 import { isStandaloneApp } from '../lib/share'
 import { TRASH_DAYS } from '../../shared/limits'
@@ -41,6 +42,14 @@ export default function GuidePage() {
         <p className="hint">
           按鈕上的小字是下次見到的間隔。按錯了按右上的 <InlineIcon label="復原上一步"><UndoIcon size={14} /></InlineIcon> 復原，可以連續退好幾步。
         </p>
+      </section>
+
+      <section className="guide-card card">
+        <h2>每天背不完</h2>
+        <p>
+          新字越多，之後每天要複習的也越多：一直維持每天 10 個新字，一個月後一天大約要背 {cardsPerDayInAMonth(10)} 張。在牌組頁按右上的 <InlineIcon label="更多動作"><MoreIcon size={15} /></InlineIcon> →「牌組設定」，把「每天最多幾張新卡」調少；填 0 就先不出新字。
+        </p>
+        <p className="hint">幾天沒背、累積了一堆的時候也一樣：先不出新字，每天背一些，不用一次補完。</p>
       </section>
 
       <section className="guide-card card">

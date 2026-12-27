@@ -1,5 +1,4 @@
 /* ---------- 設定 ---------- */
-.row .segmented { flex: 1; }
 .row-icon.danger { background: var(--danger-tint); color: var(--danger); }
 label.row.accent { color: var(--accent); }
 label.row.disabled { opacity: var(--disabled-opacity); pointer-events: none; }

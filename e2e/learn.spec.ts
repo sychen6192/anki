@@ -29,6 +29,34 @@ test('第一次打開:挑範本、背幾張、按錯復原,統計和首頁的數
   await expect(page.getByRole('button', { name: '開啟同步' })).toHaveCount(0)
 })
 
+test('加入範本時選每天幾個新字:首頁照選的出;再加一副會提醒加起來多少', async ({ app }) => {
+  const page = await app.open('/import?mode=templates')
+  await page.getByRole('button', { name: /^家人與稱呼/ }).click()
+  const sheet = page.getByRole('dialog', { name: '家人與稱呼' })
+  await expect(sheet.getByText('36 個字，每天 10 個新字，約 4 天學完新字')).toBeVisible()
+  await sheet.getByRole('radio', { name: '5', exact: true }).click()
+  await expect(sheet.getByText('36 個字，每天 5 個新字，約 8 天學完新字')).toBeVisible()
+  await expect(sheet.getByText(/一個月後連複習每天大約 20 張/)).toBeVisible()
+  await sheet.getByRole('button', { name: '加入這副牌組' }).click()
+  await sheet.getByRole('button', { name: '完成' }).click()
+
+  await page.getByRole('button', { name: /^N5 動詞/ }).click()
+  const second = page.getByRole('dialog', { name: 'N5 動詞' })
+  await second.getByRole('radio', { name: '20', exact: true }).click()
+  await expect(second.getByText(/加上其他牌組，一天共 25 個新字。.*大約 110 張/)).toBeVisible()
+  await second.getByRole('button', { name: '加入這副牌組' }).click()
+  await second.getByRole('button', { name: '完成' }).click()
+  // 加過的那副不再問,之後在牌組設定改
+  await page.reload()
+  await page.getByRole('button', { name: /^家人與稱呼/ }).click()
+  await expect(page.getByRole('dialog', { name: '家人與稱呼' }).getByText('已經加入過了')).toBeVisible()
+  await expect(page.getByRole('radiogroup', { name: '每天學幾個新字' })).toHaveCount(0)
+
+  await page.goto('/')
+  await expect(page.getByText('今天還有 25 張')).toBeVisible()
+  await expect(page.getByRole('link', { name: '複習「家人與稱呼」，5 張' })).toBeVisible()
+})
+
 test('一直忘的字列在統計頁,點進去直接編輯那個字', async ({ app }) => {
   const page = await app.open()
   await addTemplate(page, '家人與稱呼')

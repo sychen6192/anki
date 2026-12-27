@@ -34,7 +34,7 @@ test('兩台裝置:輸入金鑰就接上,進度、刪除、復原都會跟著走
   await syncNow(phone)
   await phone.getByRole('link', { name: '牌組' }).click()
   await expect(phone.getByRole('link', { name: /家人與稱呼.*36 個字/ })).toBeVisible()
-  await expect(phone.getByText('今天還有 19 張')).toBeVisible()
+  await expect(phone.getByText('今天還有 9 張')).toBeVisible()
 })
 
 test('沒有網路:照樣打開、背、加字,恢復後補傳到別台', async ({ app }) => {

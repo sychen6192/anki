@@ -37,6 +37,13 @@ describe('importRows', () => {
     expect(await db.decks.count()).toBe(1)
   })
 
+  it('範本選的每天幾個新字:新建的牌組照選的;本來就有同名的,他自己設的不改', async () => {
+    const { deckId } = await importRows({ name: '動詞', newPerDay: 5 }, [row('食べる')], false, null)
+    expect((await db.decks.get(deckId))!.new_per_day).toBe(5)
+    await importRows({ name: '動詞', newPerDay: 30 }, [row('飲む')], false, null)
+    expect((await db.decks.get(deckId))!.new_per_day).toBe(5)
+  })
+
   it('newName 一定新建一副,就算有同名的', async () => {
     await importRows({ newName: '動詞' }, [row('食べる')], false, annotate)
     await importRows({ newName: '動詞' }, [row('食べる')], false, annotate)
