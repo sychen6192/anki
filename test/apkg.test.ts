@@ -5,6 +5,7 @@ import { zstdCompressSync } from 'node:zlib'
 import initSqlJs from 'sql.js'
 import { parseApkg } from '../src/lib/apkg'
 import { decksIn } from '../src/lib/apkgMap'
+import { DAY, dayStart } from '../src/lib/stats'
 
 const SEP = '\u001f'
 
@@ -280,6 +281,13 @@ describe('舊版格式的進度', () => {
     const [note] = await withCards([{ did: 9, due: -100000, odid: 1, odue: 44 }], '{"creationOffset":-480}')
     expect(note.deck).toBe('預設')
     expect(note.progress!.forward!.due).toBe(new Date(2024, 0, 10 + 44, 4).getTime())
+  })
+
+  it('很舊的排程(V1):忘了、還沒背回來的卡今天就要再看,不會變成 1970 年背過的', async () => {
+    const seconds = Date.UTC(2024, 1, 1) / 1000
+    const notes = await withCards([{ queue: 1, due: seconds, ivl: 4 }, { queue: 3, due: 31, ivl: 4 }], '{"creationOffset":-480}')
+    const today = dayStart(Date.now())
+    for (const n of notes) expect(n.progress!.forward).toMatchObject({ due: today, scheduled_days: 4, last_review: today - 4 * DAY + 8 * 3600_000 })
   })
 
   it('讀不懂的(欄位少了、設定壞了):沒有進度,字照樣匯得進來', async () => {

@@ -107,6 +107,32 @@ test('從 Anki 搬過來:在整個收藏裡選一副,背過的字接著背', asy
   await expect(good).toHaveAccessibleName(/個月/)
 })
 
+test('Anki 裡暫停的字:說清楚為什麼沒出現;整副都還沒背過的,暫停不帶過來', async ({ app }) => {
+  const page = await app.open('/import?mode=apkg')
+  // 三個字:[type, queue, 間隔]
+  const pick = async (name: string, cards: [number, number, number][]) =>
+    page.locator('input[type=file]').setInputFiles(file(name, 'application/octet-stream', await apkg(cards)))
+  await pick('整副暫停.apkg', [[0, -1, 0], [0, -1, 0], [0, -1, 0]])
+  await expect(page.getByRole('switch', { name: '接著 Anki 的進度背' })).toHaveCount(0)
+  await page.getByRole('button', { name: /匯入 3 個字/ }).click()
+  await expect(page.locator('.summary-title')).toHaveText('匯入 3 個字')
+  await expect(page.locator('.summary')).not.toContainText('暫停')
+  await page.goto('/')
+  await expect(page.getByRole('link', { name: /アニメ単語.*新卡 3.*3 個字/ })).toBeVisible()
+
+  await page.goto('/import?mode=apkg')
+  await pick('背過一個.apkg', [[2, 2, 10], [0, -1, 0], [0, 0, 0]])
+  await page.getByRole('switch', { name: '接著 Anki 的進度背' }).click()
+  await page.getByLabel('目標牌組').selectOption('new')
+  await page.getByRole('button', { name: /匯入 3 個字/ }).click()
+  await expect(page.locator('.summary')).toContainText('接上了 1 個字的 Anki 進度')
+  await expect(page.locator('.summary')).toContainText('1 個字在 Anki 是暫停的')
+  // 照說的到牌組頁的「先不學」就找得到
+  await page.getByRole('link', { name: '查看牌組' }).click()
+  await page.getByRole('radio', { name: /^先不學/ }).click()
+  await expect(page.locator('.note-row')).toHaveText(/^秘密/)
+})
+
 test('匯出 CSV、下載完整備份,換一台還原回來', async ({ app }) => {
   const page = await app.open()
   await addTemplate(page, '家人與稱呼')
@@ -134,22 +160,26 @@ test('匯出 CSV、下載完整備份,換一台還原回來', async ({ app }) =>
 })
 
 /** 一份最小的 Anki 牌組(舊格式):SQLite 包在 zip 裡 */
-async function apkg(): Promise<Uint8Array> {
+async function apkg(cards: [type: number, queue: number, interval: number][] = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]): Promise<Uint8Array> {
   const dist = dirname(createRequire(import.meta.url).resolve('sql.js'))
   const SQL = await initSqlJs({ locateFile: (f) => join(dist, f) })
   const db = new SQL.Database()
-  db.run(`CREATE TABLE col (id integer primary key, crt integer, models text, decks text);
+  db.run(`CREATE TABLE col (id integer primary key, crt integer, conf text, models text, decks text);
     CREATE TABLE notes (id integer primary key, mid integer, flds text, sfld text);
-    CREATE TABLE cards (id integer primary key, nid integer, did integer, odid integer);`)
+    CREATE TABLE cards (id integer primary key, nid integer, did integer, ord integer, type integer, queue integer, due integer,
+      ivl integer, factor integer, reps integer, lapses integer, odue integer, odid integer, data text);`)
   const flds = ['Expression', 'Reading', 'Meaning'].map((name, ord) => ({ name, ord }))
-  db.run('INSERT INTO col VALUES (1, 0, ?, ?)', [
+  // 牌組是 100 天前建的,到期日從那天算起
+  db.run('INSERT INTO col VALUES (1, ?, ?, ?, ?)', [
+    Math.floor(Date.now() / 1000) - 100 * 86_400, '{}',
     JSON.stringify({ 1500000000000: { name: '日本語', flds } }),
     JSON.stringify({ 1600000000000: { name: 'アニメ単語' } }),
   ])
   const words = [['約束', 'やくそく', '約定'], ['秘密', 'ひみつ', '秘密'], ['仲間', 'なかま', '夥伴']]
   words.forEach((f, i) => {
     db.run('INSERT INTO notes VALUES (?, 1500000000000, ?, ?)', [i + 1, f.join('\u001f'), f[0]])
-    db.run('INSERT INTO cards VALUES (?, ?, 1600000000000, 0)', [i + 1, i + 1])
+    const [type, queue, interval] = cards[i]
+    db.run("INSERT INTO cards VALUES (?, ?, 1600000000000, 0, ?, ?, ?, ?, 2500, ?, 0, 0, 0, '')", [i + 1, i + 1, type, queue, type === 2 ? 100 + interval : i, interval, type === 2 ? 5 : 0])
   })
   return zipSync({ 'collection.anki2': db.export(), media: new TextEncoder().encode('{}') })
 }

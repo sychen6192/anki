@@ -128,9 +128,11 @@ function readProgress(db: Database, now: number): Map<unknown, NoteProgress> {
   try {
     if (queryRows(db, 'SELECT 1 FROM cards WHERE type != 0 OR queue = -1 LIMIT 1').length === 0) return out
     const byNote = new Map<unknown, AnkiCard[]>()
-    // 被借去「篩選牌組」的卡,原本的到期日在 odue
+    // 被借去「篩選牌組」的卡,原本的到期日在 odue。
+    // 很舊的排程(V1)重學中的卡 type 還是 2(複習),只有 queue 是學習中,到期日寫的是幾秒而不是第幾天:換成現在的寫法(3)
     for (const [nid, ord, type, queue, day, interval, factor, reps, lapses, data] of queryRows(db,
-      `SELECT nid, ord, type, queue, CASE WHEN odid != 0 AND odue > 0 THEN odue ELSE due END, ivl, factor, reps, lapses, CAST(data AS TEXT)
+      `SELECT nid, ord, CASE WHEN type = 2 AND queue IN (1, 3) THEN 3 ELSE type END, queue,
+         CASE WHEN odid != 0 AND odue > 0 THEN odue ELSE due END, ivl, factor, reps, lapses, CAST(data AS TEXT)
        FROM cards`) as [unknown, number, number, number, number, number, number, number, number, string][]) {
       const card = { ord, type, queue, day, interval, factor, reps, lapses, data }
       const list = byNote.get(nid)

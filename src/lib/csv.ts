@@ -1,7 +1,7 @@
 import Papa from 'papaparse'
 import type { NoteRecord } from '../../shared/types'
 import { isValidAccent, normalizeAccent } from './accent'
-import type { NoteProgress } from './ankiProgress'
+import { mergeProgress, type NoteProgress } from './ankiProgress'
 import { MAX_FIELD_CHARS } from '../../shared/limits'
 
 export interface CsvMapping {
@@ -165,6 +165,25 @@ export function findDuplicateNote<T extends Pick<NoteRecord, 'id' | 'expression'
 ): T | undefined {
   const key = noteKey(expression.trim(), reading.trim())
   return notes.find((n) => !n.deleted && n.id !== excludeId && noteKey(n.expression.trim(), n.reading.trim()) === key)
+}
+
+/**
+ * 同一個字在一份檔案裡有好幾列時只會留第一列(dedupeRows)。先把後面幾列有、第一列沒有的補給它:重音、例句、Anki 的進度 ——
+ * 同一個字在 Anki 的兩副牌組裡很常見,背過的剛好是後面那張的話,進度就丟了
+ */
+export function mergeCopies(rows: ParsedRow[]): ParsedRow[] {
+  const firstAt = new Map<string, number>()
+  const out = [...rows]
+  rows.forEach((r, i) => {
+    const k = noteKey(r.expression, r.reading)
+    const first = firstAt.get(k)
+    if (first === undefined) { firstAt.set(k, i); return }
+    const kept = out[first]
+    out[first] = {
+      ...kept, accent: kept.accent || r.accent, example: kept.example || r.example, progress: mergeProgress(kept.progress, r.progress),
+    }
+  })
+  return out
 }
 
 export function dedupeRows(rows: ParsedRow[], existingKeys: Set<string>): { toImport: ParsedRow[]; skipped: ParsedRow[] } {

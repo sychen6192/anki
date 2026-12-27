@@ -9,7 +9,7 @@ import { importRows, type ImportTarget } from '../db/importRows'
 import { liveNotesOf } from '../db/queries'
 import { requestSync } from '../lib/sync'
 import {
-  autoMapHeaders, columnExamples, decodeCsvBytes, encodingNote as describeEncoding, mapRows, parseCsv, skipTitles,
+  autoMapHeaders, columnExamples, decodeCsvBytes, encodingNote as describeEncoding, mapRows, noteKey, parseCsv, skipTitles,
   type CsvMapping, type ParsedRow,
 } from '../lib/csv'
 import { firstSheet, readExcel, type Sheet } from '../lib/xlsx'
@@ -327,8 +327,8 @@ export default function ImportPage() {
   const tooLong = mode === 'csv' ? dataRows.filter(isTooLong).length : 0
 
   const parsed = mode === 'csv' ? csvParsed : apkgParsed
-  // 檔案裡有幾個字在 Anki 背過(匯出時勾了「包含排程資訊」才有)
-  const learned = mode === 'apkg' ? apkgParsed.filter((r) => r.progress?.forward).length : 0
+  // 檔案裡有幾個字在 Anki 背過(匯出時勾了「包含排程資訊」才有)。同一個字有兩份的算一個,和匯入的結果對得上
+  const learned = mode === 'apkg' ? new Set(apkgParsed.flatMap((r) => (r.progress?.forward ? [noteKey(r.expression, r.reading)] : []))).size : 0
   const activeMapping: CsvMapping | ApkgMapping | null = mode === 'csv' ? mapping : apkgMapping
   const fieldOptions = mode === 'csv' ? columnExamples(rows) : mode === 'apkg' ? (notetype?.fieldNames ?? []) : []
   const labels = FIELD_LABELS
@@ -553,7 +553,8 @@ export default function ImportPage() {
     const pageTarget = wasNew || deckId === autoTarget.current
     runImport(async () => {
       // 新牌組也等查完重音才在交易裡建:不會先冒出一副空牌組
-      const rows = withProgress ? parsed : parsed.map((p) => ({ ...p, progress: undefined }))
+      // 一個都沒背過的(畫面上也不會問要不要接進度):暫停也不帶過來,不然整副都不出現,又看不出為什麼
+      const rows = withProgress && learned > 0 ? parsed : parsed.map((p) => ({ ...p, progress: undefined }))
       const r = await importParsed(wasNew ? { newName } : { id: deckId }, rows, mode === 'apkg' ? otherNoteCount : 0)
       if (modeRef.current !== startMode) return
       // 匯入途中換了檔案、目標或名稱:只回報結果,目標和名稱留給下一批。只改了內容或欄位對應(修錯字、多加一列)、

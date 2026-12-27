@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { noteProgress, type AnkiCard } from '../src/lib/ankiProgress'
+import { mergeProgress, noteProgress, type AnkiCard, type NoteProgress } from '../src/lib/ankiProgress'
 import { State } from '../src/lib/fsrs'
 import { DAY, dayStart } from '../src/lib/stats'
 
@@ -72,5 +72,31 @@ describe('noteProgress', () => {
         }
       }
     }
+  })
+})
+
+describe('mergeProgress:同一個字在 Anki 有兩份', () => {
+  const at = (day: number) => progress(card({ day }))!.forward!
+  const of = (forward: NoteProgress['forward'], suspended: 0 | 1 = 0, reverse: NoteProgress['reverse'] = null): NoteProgress => ({ forward, reverse, suspended })
+
+  it('哪一份背過就接哪一份,不管先後', () => {
+    expect(mergeProgress(undefined, of(at(3)))).toEqual(of(at(3)))
+    expect(mergeProgress(of(at(3)), undefined)).toEqual(of(at(3)))
+    expect(mergeProgress(of(null, 1), of(at(3)))).toEqual(of(at(3)))
+    expect(mergeProgress(undefined, undefined)).toBeUndefined()
+  })
+
+  it('兩份都背過:接沒暫停的;一樣的話接前面那份,反向卡少的用另一份補', () => {
+    expect(mergeProgress(of(at(3)), of(at(9)))).toEqual(of(at(3)))
+    expect(mergeProgress(of(at(3), 1), of(at(9)))).toEqual(of(at(9)))
+    expect(mergeProgress(of(at(3)), of(at(9), 0, at(5)))).toEqual(of(at(3), 0, at(5)))
+  })
+
+  it('兩份都暫停才算暫停', () => {
+    expect(mergeProgress(of(null, 1), of(null, 1))).toEqual(of(null, 1))
+    expect(mergeProgress(of(at(3), 1), of(null, 1))).toEqual(of(at(3), 1))
+    // 有一份還是新卡、沒暫停:背過的那份就算暫停,也不該整個字不出現
+    expect(mergeProgress(of(at(3), 1), undefined)).toEqual(of(at(3), 0))
+    expect(mergeProgress(undefined, of(null, 1))).toBeUndefined()
   })
 })

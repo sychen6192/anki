@@ -78,3 +78,14 @@ export function noteProgress(cards: readonly AnkiCard[], dayAt: (day: number) =>
     suspended,
   }
 }
+
+/**
+ * 同一個字在 Anki 有兩份(兩副牌組都有它),合成一份:哪一份背過就接哪一份,兩份都背過接沒暫停的(都一樣就接前面那份);
+ * 兩份都暫停了才算暫停。undefined = 還沒背過、也沒暫停
+ */
+export function mergeProgress(a: NoteProgress | undefined, b: NoteProgress | undefined): NoteProgress | undefined {
+  const suspended = a?.suspended && b?.suspended ? a.suspended : 0
+  const [best, other] = b?.forward && (!a?.forward || (a.suspended && !b.suspended)) ? [b, a] : [a, b]
+  if (!best?.forward) return suspended ? best : undefined
+  return { ...best, reverse: best.reverse ?? other?.reverse ?? null, suspended }
+}

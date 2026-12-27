@@ -23,7 +23,7 @@ afterEach(() => vi.unstubAllGlobals())
 describe('importRows', () => {
   it('建立新牌組、補重音、寫入字與卡片(反向卡照選擇)', async () => {
     const { summary, deckId } = await importRows({ newName: '動詞' }, [row('食べる', { example: '食べる。' }), row('飲む')], true, annotate)
-    expect(summary).toEqual({ imported: 2, skipped: [], examples: 0, progress: 0, annotated: 2, missed: 0, annotateSkipped: false })
+    expect(summary).toEqual({ imported: 2, skipped: [], examples: 0, progress: 0, paused: 0, annotated: 2, missed: 0, annotateSkipped: false })
     expect((await db.decks.get(deckId))!.name).toBe('動詞')
     const notes = await liveNotesOf(deckId).toArray()
     expect(notes.map((n) => [n.expression, n.accent, n.example]).sort()).toEqual([['食べる', '1', '食べる。'], ['飲む', '1', '']])
@@ -61,7 +61,7 @@ describe('importRows', () => {
   it('範本自帶重音(annotate 給 null):不查字典,離線也不說「沒連上字典」', async () => {
     vi.stubGlobal('navigator', { onLine: false })
     const { summary, deckId } = await importRows({ name: '範本' }, [row('食べる', { accent: '2' }), row('おはようございます')], false, null)
-    expect(summary).toEqual({ imported: 2, skipped: [], examples: 0, progress: 0, annotated: 0, missed: 0, annotateSkipped: false })
+    expect(summary).toEqual({ imported: 2, skipped: [], examples: 0, progress: 0, paused: 0, annotated: 0, missed: 0, annotateSkipped: false })
     expect((await liveNotesOf(deckId).toArray()).map((n) => n.accent).sort()).toEqual(['', '2'])
   })
 
@@ -136,7 +136,7 @@ describe('從 Anki 帶過來的進度', () => {
       row('行く', { progress: progress({ forward: null, suspended: 1 }) }),
       row('来る'),
     ], true, null)
-    expect(summary).toMatchObject({ imported: 4, progress: 2 })
+    expect(summary).toMatchObject({ imported: 4, progress: 2, paused: 1 })
     const cards = await cardsOf(deckId)
     expect(cards.get('食べる forward')).toMatchObject({ ...schedule(30), suspended: 0, dirty: 1 })
     expect(cards.get('食べる reverse')).toMatchObject({ ...schedule(7), suspended: 0 })
@@ -156,7 +156,7 @@ describe('從 Anki 帶過來的進度', () => {
     await db.cards.update(before.get('行く forward')!.id, { suspended: 2 })
     await db.cards.toCollection().modify({ dirty: 0 })
     const { summary } = await importRows({ id: deckId }, words.map((w) => row(w, { progress: progress({ suspended: w === '来る' ? 1 : 0 }) })), false, null)
-    expect(summary).toMatchObject({ imported: 0, progress: 2 })
+    expect(summary).toMatchObject({ imported: 0, progress: 2, paused: 1 })
     const after = await cardsOf(deckId)
     expect(after.get('食べる forward')).toMatchObject({ ...schedule(30), suspended: 0, dirty: 1 })
     expect(after.get('食べる forward')!.updated_at).toBeGreaterThan(before.get('食べる forward')!.updated_at)
@@ -169,5 +169,23 @@ describe('從 Anki 帶過來的進度', () => {
     await db.cards.toCollection().modify({ dirty: 0 })
     expect((await importRows({ id: deckId }, words.map((w) => row(w, { progress: progress() })), false, null)).summary).toMatchObject({ imported: 0, progress: 0 })
     expect(await db.cards.where('dirty').equals(1).count()).toBe(0)
+  })
+
+  it('同一個字在 Anki 的兩副牌組裡都有:不管背過的是哪一份,進度都接得上;例句、重音也互補', async () => {
+    const copies = (w: string) => [
+      row(w, { progress: progress({ forward: null, suspended: 1 }) }), // 前面那份暫停、沒背過
+      row(w, { progress: progress(), accent: '2', example: `${w}。` }),
+      row(w),
+    ]
+    const { summary, deckId } = await importRows({ newName: '全部' }, copies('食べる'), false, null)
+    expect(summary).toMatchObject({ imported: 1, progress: 1, paused: 0 })
+    expect(summary.skipped).toHaveLength(2)
+    expect((await cardsOf(deckId)).get('食べる forward')).toMatchObject({ ...schedule(30), suspended: 0 })
+    expect((await liveNotesOf(deckId).toArray())[0]).toMatchObject({ accent: '2', example: '食べる。' })
+
+    // 先匯了單字、之後才帶著進度再匯:一樣
+    const later = await importRows({ newName: '先匯字' }, [row('飲む')], false, null)
+    expect((await importRows({ id: later.deckId }, copies('飲む'), false, null)).summary).toMatchObject({ imported: 0, progress: 1, examples: 1 })
+    expect((await cardsOf(later.deckId)).get('飲む forward')).toMatchObject({ ...schedule(30), suspended: 0 })
   })
 })

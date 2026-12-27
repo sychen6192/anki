@@ -154,20 +154,21 @@ export async function fillExamples(examples: ReadonlyMap<string, string>): Promi
 
 /**
  * 幫這副牌組裡已經有、還沒背過的字接上 Anki 的進度(先匯入了牌組,之後才帶著進度再匯一次)。
- * 在這裡背過、暫停過的不動。回傳接上幾個字
+ * 在這裡背過、暫停過的不動。回傳接上幾個字、跟著暫停幾個字
  */
-export async function fillProgress(deckId: string, progress: ReadonlyMap<string, NoteProgress>): Promise<number> {
+export async function fillProgress(deckId: string, progress: ReadonlyMap<string, NoteProgress>): Promise<{ filled: number; paused: number }> {
   return db.transaction('rw', db.cards, async () => {
     const t = now()
-    const filled = new Set<string>()
+    const filled = new Set<string>(), paused = new Set<string>()
     const cards = (await liveCardsOf(deckId).toArray()).flatMap((c) => {
       const p = progress.get(c.note_id)
       if (p === undefined || c.suspended || c.reps > 0 || c.state !== State.New || (p[c.direction] === null && !p.suspended)) return []
       if (p[c.direction] !== null) filled.add(c.note_id)
+      if (p.suspended) paused.add(c.note_id)
       return [{ ...c, ...p[c.direction], suspended: p.suspended, updated_at: stampAfter([c], t), dirty: 1 as const }]
     })
     await db.cards.bulkPut(cards)
-    return filled.size
+    return { filled: filled.size, paused: paused.size }
   })
 }
 

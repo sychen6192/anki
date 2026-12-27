@@ -1,7 +1,7 @@
 import { db } from './db'
 import { liveNotesOf } from './queries'
 import { createDeck, createNotes, fillExamples, fillProgress } from './repo'
-import { dedupeRows, noteKey, type ParsedRow } from '../lib/csv'
+import { dedupeRows, mergeCopies, noteKey, type ParsedRow } from '../lib/csv'
 import { fillMissingAccents } from '../lib/accent'
 import type { NoteRecord } from '../../shared/types'
 
@@ -14,6 +14,8 @@ export interface ImportSummary {
   examples: number
   /** 幾個字接上了 Anki 的進度(新加的,和原本就有、還沒背過的) */
   progress: number
+  /** 幾個字在 Anki 是暫停的,這裡也跟著「先不學」(同樣是新加的,和原本就有、還沒背過的) */
+  paused: number
   annotated: number; missed: number; annotateSkipped: boolean
 }
 
@@ -28,8 +30,9 @@ const deckByName = (name: string) => db.decks.filter((d) => !d.deleted && d.name
  * 兩次匯入都拿空的牌組去重,每個字就進來兩次。
  */
 export async function importRows(
-  target: ImportTarget, rows: ParsedRow[], reversed: boolean, annotate: typeof fillMissingAccents | null = fillMissingAccents,
+  target: ImportTarget, source: ParsedRow[], reversed: boolean, annotate: typeof fillMissingAccents | null = fillMissingAccents,
 ): Promise<{ summary: ImportSummary; deckId: string }> {
+  const rows = mergeCopies(source)
   // 先大略去重,只查真的要新增的字
   const knownId = 'id' in target ? target.id : 'name' in target ? (await deckByName(target.name))?.id : undefined
   const before = keysOf(knownId === undefined ? [] : await liveNotesOf(knownId).toArray())
@@ -51,7 +54,7 @@ export async function importRows(
   }
 
   let deckId = ''
-  let imported = 0, examples = 0, progress = 0
+  let imported = 0, examples = 0, progress = 0, paused = 0
   let skipped: ParsedRow[] = []
   await db.transaction('rw', [db.decks, db.notes, db.cards], async () => {
     if ('id' in target) {
@@ -69,6 +72,7 @@ export async function importRows(
     await createNotes(deckId, result.toImport.map((r) => ({ ...r, reversed })))
     imported = result.toImport.length
     progress = result.toImport.filter((r) => r.progress?.forward).length
+    paused = result.toImport.filter((r) => r.progress?.suspended).length
     // 跳過的字如果還沒有例句、這份有,就補上:範本後來加了例句、單字表多了一欄例句,再匯入一次就拿得到。
     // 還沒背過的字也接上 Anki 的進度。其他欄位不動(意思、重音可能是自己改過的)
     const extras = <T>(of: (r: ParsedRow) => T | undefined): Map<string, T> => {
@@ -81,7 +85,11 @@ export async function importRows(
     const withExample = extras((r) => r.example || undefined)
     if (withExample.size > 0) examples = await fillExamples(withExample)
     const withProgress = extras((r) => r.progress)
-    if (withProgress.size > 0) progress += await fillProgress(deckId, withProgress)
+    if (withProgress.size > 0) {
+      const added = await fillProgress(deckId, withProgress)
+      progress += added.filled
+      paused += added.paused
+    }
   })
-  return { summary: { imported, skipped, examples, progress, annotated, missed, annotateSkipped }, deckId }
+  return { summary: { imported, skipped, examples, progress, paused, annotated, missed, annotateSkipped }, deckId }
 }
