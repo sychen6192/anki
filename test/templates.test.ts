@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { DECK_TEMPLATES, TEMPLATE_GROUPS, templateDeck, templateRows } from '../src/data/templates'
 import { autoMapHeaders, noteKey, parseCsv } from '../src/lib/csv'
 import { isValidAccent } from '../src/lib/accent'
-import { exampleLines, markWord } from '../src/lib/example'
+import { exampleLines, markParts, markWord } from '../src/lib/example'
 import { pitchPattern, splitMorae } from '../src/lib/pitch'
 
 // 範本是要「一鍵匯入」給新手的,資料品質直接砸在第一印象上:
@@ -157,6 +157,27 @@ describe('內建範本牌組', () => {
           expect(hit, `「${ja}」裡找不到「${r.expression}」`).not.toBeNull()
           // 標到的一定從這個字的字首開始(變化過的動詞只有字尾不同)
           expect(r.expression.startsWith(ja.slice(hit![0], hit![0] + 1)), `「${ja}」標成「${ja.slice(...hit!)}」`).toBe(true)
+        }
+      })
+
+      it('例句的漢字每一個都標了讀音,標記都看得懂', () => {
+        for (const r of rows) {
+          const { text, parts } = exampleLines(r.example)[0]
+          expect(text, r.example).not.toMatch(/[[\]\s]/u)
+          expect(parts.filter((p) => p.ruby === undefined && /\p{sc=Han}/u.test(p.text)).map((p) => p.text), r.example).toEqual([])
+        }
+      })
+
+      // 卡片教 四(よん),例句就不能是「四時(よじ)」:同一個字兩種唸法,學的人會搞混
+      it('例句裡那個字的唸法和卡片的讀音一樣', () => {
+        for (const r of rows) {
+          const { text, parts } = exampleLines(r.example)[0]
+          const hit = markWord(text, r.expression, r.reading)!
+          const said = markParts(parts, hit).filter((p) => p.mark).map((p) => p.ruby ?? p.text).join('')
+          // 變化過的(食べる → 食べます)只比不變的前半段;来る 三種唸法都算
+          const same = text.slice(...hit) === r.expression ? said === r.reading || r.reading === r.expression
+            : r.expression === '来る' ? /^[くきこ]/.test(said) : said.startsWith(r.reading.slice(0, -1))
+          expect(same, `${r.expression}(${r.reading}):例句唸 ${said}`).toBe(true)
         }
       })
 

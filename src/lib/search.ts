@@ -1,3 +1,4 @@
+import { stripRuby } from './ruby'
 import type { NoteRecord } from '../../shared/types'
 
 /**
@@ -23,7 +24,7 @@ export const searchEntry = (note: NoteRecord): SearchEntry => ({
   word: foldText(note.expression),
   reading: foldText(note.reading),
   meaning: foldText(note.meaning),
-  example: foldText(note.example ?? ''),
+  example: foldText(stripRuby(note.example ?? '')), // 標在漢字後面的讀音會把句子切斷:「毎日[まいにち]日本語」
 })
 
 /** q 要先經過 foldText。單字、讀音、意思裡有沒有(沒有的話,列表會把對得上的那句例句列出來) */

@@ -17,7 +17,7 @@ import { download } from '../lib/download'
 import { fillMissingAccents, isValidAccent, lookupAccents, normalizeAccent } from '../lib/accent'
 import { PitchAccent } from '../components/PitchAccent'
 import { isSpeechSupported, speak } from '../lib/speak'
-import { EXAMPLE_PLACEHOLDER } from '../lib/example'
+import { ExampleField } from '../components/ExampleField'
 import { groupByNote, noteStatus, type NoteStatus } from '../lib/noteStatus'
 import { foldText, matches, searchEntry } from '../lib/search'
 import { requestSync } from '../lib/sync'
@@ -867,12 +867,7 @@ export default function DeckDetail() {
           {requiredErr === 'meaning' && (
             <p ref={requiredErrRef} id="note-meaning-err" className="err field-err" role="alert">請輸入意思</p>
           )}
-          <label className="field"><span className="field-label">例句（可空）</span>
-            {/* 日文和翻譯在同一格:字形照日文(學的是日文字形) */}
-            <textarea lang="ja" rows={2} placeholder={EXAMPLE_PLACEHOLDER} value={form.example} maxLength={MAX_FIELD_CHARS}
-              aria-describedby="note-example-hint" onChange={(e) => setForm({ ...form, example: e.target.value })} />
-          </label>
-          <p className="field-hint example-hint" id="note-example-hint">日文一行，翻譯寫在下一行；複習翻面後會出現在意思下面。</p>
+          <ExampleField value={form.example} onChange={(example) => setForm({ ...form, example })} />
           <div className="field-row">
             <label className="field"><span className="field-label">重音（可空）</span>
               {/* 不用 numeric 鍵盤:iPhone 的數字鍵盤打不出「0,3」的逗號 */}

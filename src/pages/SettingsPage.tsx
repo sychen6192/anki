@@ -20,6 +20,7 @@ import { canReadClipboard, readClipboardText } from '../lib/clipboard'
 import { getThemePref, setThemePref, type ThemePref } from '../lib/theme'
 import { applyFsrsSettings } from '../lib/fsrs'
 import { lacksJapaneseVoice, readAutoSpeak, writeAutoSpeak } from '../lib/speak'
+import { readShowRuby, writeShowRuby } from '../lib/example'
 import { clampRetention, getFsrsSettings, saveFsrsSettings, MAX_RETENTION_PCT, MIN_RETENTION_PCT } from '../lib/fsrsSettings'
 import { buildTrainingSet, optimizeParameters, MIN_REVIEWS_TO_OPTIMIZE, RECOMMENDED_REVIEWS } from '../lib/fsrsOptimizer'
 import { APP_VERSION, diagnostics, reportMail, SUPPORT_EMAIL } from '../lib/about'
@@ -98,6 +99,7 @@ export default function SettingsPage() {
   // 純本機的人輸入別台的金鑰:本機又有資料時,要問「帶過去」還是「捨棄」
   const [adoptChoice, setAdoptChoice] = useState<string | null>(null)
   const [autoSpeak, setAutoSpeak] = useState(readAutoSpeak)
+  const [showRuby, setShowRuby] = useState(readShowRuby)
   const [theme, setTheme] = useState<ThemePref>(() => getThemePref())
   const fsrs = useLiveQuery(() => getFsrsSettings(), [])
   const logCount = useLiveQuery(() => db.review_logs.count(), [])
@@ -638,6 +640,13 @@ export default function SettingsPage() {
           <Switch label="翻面自動唸讀音" checked={autoSpeak} onChange={(v) => {
             setAutoSpeak(v)
             writeAutoSpeak(v)
+          }} />
+        </label>
+        <label className="row">
+          <span className="row-main"><span className="row-title">例句的漢字標上假名</span></span>
+          <Switch label="例句的漢字標上假名" checked={showRuby} onChange={(v) => {
+            setShowRuby(v)
+            writeShowRuby(v)
           }} />
         </label>
       </ListSection>

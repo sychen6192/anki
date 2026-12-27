@@ -4,6 +4,7 @@ import {
   READING_ALIASES, usableRow, WHOLE_NAMES, type ParsedRow,
 } from './csv'
 import { ankiLines, splitFurigana, stripAnkiHtml } from './ankiText'
+import { stripRuby } from './ruby'
 import { isValidAccent, normalizeAccent } from './accent'
 
 export interface ApkgMapping {
@@ -74,6 +75,8 @@ export function mapApkgNotes(notes: ApkgNote[], mapping: ApkgMapping): ParsedRow
           expression = furigana.base
           reading = furigana.reading
         }
+      } else {
+        expression = stripRuby(expression) // 有讀音欄、單字欄又標了一次的:單字只留原本的字
       }
       const accent = normalizeAccent(at(note, mapping.accent))
       return {

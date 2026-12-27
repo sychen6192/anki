@@ -1,6 +1,10 @@
+import { parseRuby, type RubyPart } from './ruby'
+import { readLocal, writeLocal } from './localStore'
+
 /**
  * 例句欄是一段可以多行的文字:日文一行、翻譯一行(也可以好幾組、可以沒有翻譯)。
  * 不拆成「例句」「翻譯」兩欄:從別處貼來的例句常常不只一句,拆欄反而要人自己搬。
+ * 漢字的讀音直接寫在後面:「毎日[まいにち]」(見 ruby.ts)。
  */
 
 /** 例句輸入框的範例(牌組頁與複習中的編輯面板共用) */
@@ -21,13 +25,53 @@ export function isJapaneseLine(line: string): boolean {
   return kana > 0 && kana / (kana + kanji) >= 0.2
 }
 
-export interface ExampleLine { text: string; ja: boolean }
+export interface ExampleLine {
+  /** 不含標的讀音 */
+  text: string
+  ja: boolean
+  /** 同一行拆成一段一段,有標讀音的帶著 ruby */
+  parts: RubyPart[]
+}
 
 /** 拆成一行一行,去掉空白行;每行標好是不是日文(字形、要不要給發音鈕) */
 export function exampleLines(example: string | undefined): ExampleLine[] {
   return (example ?? '').split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '')
-    .map((text) => ({ text, ja: isJapaneseLine(text) }))
+    .map((line) => {
+      const parts = parseRuby(line)
+      // 標了讀音的漢字當成假名看:「営業中[えいぎょうちゅう]」整行漢字也是日文
+      return { text: parts.map((p) => p.text).join(''), ja: isJapaneseLine(parts.map((p) => p.ruby ?? p.text).join('')), parts }
+    })
 }
+
+/**
+ * 把一行切成要畫的一段一段:讀音不變,[起, 迄) 那段(這個字)標 mark。
+ * 有標讀音的一段不從中間切開(讀音分不出哪幾個假名是哪個字的):碰到就整段標
+ */
+export function markParts(parts: readonly RubyPart[], hit: readonly [number, number] | null): (RubyPart & { mark: boolean })[] {
+  const [from, to] = hit ?? [0, 0]
+  const out: (RubyPart & { mark: boolean })[] = []
+  let at = 0
+  for (const p of parts) {
+    const end = at + p.text.length
+    if (p.ruby !== undefined) out.push({ ...p, mark: at < to && end > from })
+    else {
+      // 沒標讀音的:在這個字的頭尾切開
+      const cuts = [at, ...[from, to].filter((x) => x > at && x < end), end]
+      for (let i = 1; i < cuts.length; i++) {
+        const text = p.text.slice(cuts[i - 1] - at, cuts[i] - at)
+        if (text !== '') out.push({ text, mark: cuts[i - 1] >= from && cuts[i] <= to })
+      }
+    }
+    at = end
+  }
+  return out
+}
+
+// 「例句標上假名」開關:設定頁與複習畫面共用,預設開。存在這台裝置(不同步),和「翻面自動唸讀音」一樣
+const RUBY_KEY = 'example-ruby'
+
+export const readShowRuby = (): boolean => readLocal(RUBY_KEY) !== '0'
+export const writeShowRuby = (on: boolean): void => writeLocal(RUBY_KEY, on ? '1' : '0')
 
 // 活用後的字尾:「行く」在句子裡是「行きます」「行って」。只收常見的,對不上就不標 ——
 // 標錯地方比不標更讓人分心

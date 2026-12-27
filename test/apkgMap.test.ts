@@ -84,12 +84,23 @@ describe('mapApkgNotes', () => {
     expect(mapApkgNotes([note('食べる', '食[た]べる', '吃')], mapping)[0].reading).toBe('たべる')
   })
 
-  it('例句保留分行、去掉標籤與標在漢字後面的讀音,翻譯接在下一行', () => {
+  it('例句保留分行和標在漢字後面的假名,去掉標籤,翻譯接在下一行', () => {
     const m = { ...mapping, example: 3, exampleTranslation: 4 }
     expect(mapApkgNotes([
       note('学生', 'がくせい', '學生', '<div>私[わたし]は <b>学生[がくせい]</b>です。</div>[sound:a.mp3]', '我是學生。'),
       note('本', 'ほん', '書', '本を読む。<br>讀書。\n', ''),
-    ], m).map((r) => r.example)).toEqual(['私は学生です。\n我是學生。', '本を読む。\n讀書。'])
+    ], m).map((r) => r.example)).toEqual(['私[わたし]は 学生[がくせい]です。\n我是學生。', '本を読む。\n讀書。'])
+  })
+
+  it('用 <ruby> 標的讀音轉成同一種寫法;括號裡不是假名的拿掉', () => {
+    const m = { ...mapping, example: 3 }
+    const [a, b] = mapApkgNotes([
+      note('<ruby>勉強<rp>(</rp><rt>べんきょう</rt><rp>)</rp></ruby>', '', '讀書',
+        '毎日<ruby>日本語<rt>にほんご</rt></ruby>を<ruby>勉強<rt>べんきょう</rt></ruby>します。'),
+      note('本[ほん]', 'ほん', '書', '本[hon]を 読[よ]む。'),
+    ], m)
+    expect(a).toMatchObject({ expression: '勉強', reading: 'べんきょう', example: '毎日 日本語[にほんご]を 勉強[べんきょう]します。' })
+    expect(b).toMatchObject({ expression: '本', reading: 'ほん', example: '本を 読[よ]む。' })
   })
 
   it('單字欄沒有 furigana 時原樣保留', () => {

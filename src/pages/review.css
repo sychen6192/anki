@@ -112,6 +112,11 @@
 .card-example { display: flex; flex-direction: column; gap: 2px; width: 100%; margin-top: 4px; }
 .example-ja { font-size: var(--fs-headline); color: var(--text-2); line-height: 1.6; overflow-wrap: anywhere; line-break: strict; word-break: auto-phrase; text-wrap: pretty; }
 .example-ja b { font-weight: 700; color: var(--text); }
+/* 漢字上面的假名:一半大(兩個字配四個假名剛好,再大會把漢字撐開),整句放大一點才看得清楚;
+   行距拉開,不然會貼到上一行。選取複製時不帶走 */
+.card-example .with-ruby { line-height: 2.1; }
+.example-ja.with-ruby { font-size: calc(var(--fs-headline) * 1.08); }
+.card-example rt { font-size: .5em; font-weight: 400; line-height: 1.2; color: var(--text-2); user-select: none; -webkit-user-select: none; }
 .example-tr { font-size: var(--fs-subhead); color: var(--text-2); line-height: 1.5; overflow-wrap: anywhere; text-wrap: pretty; }
 .example-tr + .example-ja { margin-top: 10px; }
 /* 發音鈕接在句子最後面:圖示和字一樣高,可點範圍用負的外距撐到 44px,不把那一行撐高 */

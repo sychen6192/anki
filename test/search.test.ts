@@ -104,6 +104,13 @@ describe('牌組裡的搜尋用同一套', () => {
     expect(inWord(e, foldText('カイシャ'))).toBe(true)
   })
 
+  it('標在漢字後面的讀音不會把句子切斷', () => {
+    const e = searchEntry(note('勉強', 'べんきょう', '讀書', '毎日[まいにち] 日本語[にほんご]を 勉強[べんきょう]します。\n每天讀日文。'))
+    expect(matches(e, foldText('毎日日本語を'))).toBe(true)
+    expect(matches(e, foldText('每天讀'))).toBe(true)
+    expect(matches(e, foldText('まいにち'))).toBe(false)
+  })
+
   it('舊資料沒有例句欄也找得動', () => {
     const { example: _, ...old } = note('会社', 'かいしゃ', '公司')
     expect(matches(searchEntry(old), 'x')).toBe(false)

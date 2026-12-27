@@ -8,6 +8,7 @@ const BLOCK_TAGS = /<\/?(?:br|p|div|li|ul|ol|tr|td|th|table|tbody|thead|h[1-6]|b
 const HTML = /<!--.*?-->|<style\b[^>]*>.*?<\/style>|<script\b[^>]*>.*?<\/script>|<[^>]*>/gis
 // 選擇性的前導空白 + 基底文字 + [讀音];前導空白是 Anki 的分隔記號,要一併吃掉
 const FURIGANA = / ?([^ >]+?)\[(.+?)\]/g
+const KANA_READING = /^[\u3041-\u3096\u30a1-\u30fa\u30fc\u30fb]+$/u
 
 const NAMED_ENTITIES: Record<string, string> = {
   amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
@@ -29,6 +30,8 @@ const clean = (field: string, blockBreak: string): string => decodeEntities(
   field
     .replace(CLOZE, '$1')
     .replace(SOUND_TAG, ' ')
+    // <ruby>勉強<rt>べんきょう</rt></ruby> → 勉強[べんきょう]:只去標籤的話,讀音會黏在漢字後面
+    .replace(/<rp\b[^>]*>.*?<\/rp>/gis, '').replace(/<rt\b[^>]*>(.*?)<\/rt>/gis, '[$1]').replace(/<ruby\b[^>]*>/gi, ' ')
     .replace(BLOCK_TAGS, blockBreak)
     .replace(HTML, ''),
 )
@@ -42,12 +45,14 @@ export function stripAnkiHtml(field: string): string {
 }
 
 /**
- * 同上,但保留分行(<br>、<div> 各成一行)、去掉標在漢字後面的讀音:給例句用 ——
+ * 同上,但保留分行(<br>、<div> 各成一行):給例句用 ——
  * 日文和翻譯常放在同一欄、中間一個 <br>,併成一行就分不出哪邊是翻譯。
+ * 標在漢字後面的假名留著(`私[わたし]`,複習時標在字上面,見 ruby.ts);不是假名的(羅馬字、註解)拿掉。
  */
 export function ankiLines(field: string): string {
   return clean(field.replace(/\r?\n/g, ' '), '\n').split('\n')
-    .map((l) => splitFurigana(l.replace(/\s+/g, ' ').trim()).base)
+    .map((l) => l.replace(/\s+/g, ' ').trim()
+      .replace(FURIGANA, (whole, base: string, reading: string) => (KANA_READING.test(reading) ? whole : base)))
     .filter((l) => l !== '').join('\n')
 }
 

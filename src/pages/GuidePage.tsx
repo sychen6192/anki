@@ -67,6 +67,9 @@ export default function GuidePage() {
         <p className="hint">
           例句是日文一行、翻譯寫在下一行，複習翻面後出現在意思下面，按旁邊的 <InlineIcon label="播放例句"><SpeakerIcon size={14} /></InlineIcon> 會唸出來。範本裡的字都有例句。
         </p>
+        <p className="hint">
+          漢字後面加上 [讀音]，像 <span lang="ja" className="nowrap">毎日[まいにち]</span>，假名就標在字的上面。看得懂之後想自己唸，到<Link to="/settings" className="inline-link">設定</Link>把「例句的漢字標上假名」關掉。
+        </p>
       </section>
 
       <section className="guide-card card">

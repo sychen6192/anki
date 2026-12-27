@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { exampleLines, isJapaneseLine, markWord } from '../src/lib/example'
+import { exampleLines, isJapaneseLine, markParts, markWord } from '../src/lib/example'
 
 const marked = (sentence: string, expression: string, reading = '') => {
   const hit = markWord(sentence, expression, reading)
@@ -9,8 +9,8 @@ const marked = (sentence: string, expression: string, reading = '') => {
 describe('例句分行', () => {
   it('日文一行、翻譯一行;空白行與前後空白去掉', () => {
     expect(exampleLines('毎朝パンを食べます。\r\n\n  每天早上吃麵包。 \n')).toEqual([
-      { text: '毎朝パンを食べます。', ja: true },
-      { text: '每天早上吃麵包。', ja: false },
+      { text: '毎朝パンを食べます。', ja: true, parts: [{ text: '毎朝パンを食べます。' }] },
+      { text: '每天早上吃麵包。', ja: false, parts: [{ text: '每天早上吃麵包。' }] },
     ])
     expect(exampleLines('')).toEqual([])
     expect(exampleLines(undefined)).toEqual([])
@@ -21,6 +21,14 @@ describe('例句分行', () => {
     expect(isJapaneseLine('今年大学卒業後、東京で就職する。')).toBe(true)
     expect(isJapaneseLine('テレビ')).toBe(true)
     expect(isJapaneseLine('強尼・戴普')).toBe(false)
+  })
+
+  it('標在漢字後面的讀音拆出來,文字裡沒有;整行都是漢字、但標了讀音的也算日文', () => {
+    expect(exampleLines('本[ほん]を 読[よ]む。\n看書。\n営業中[えいぎょうちゅう]')).toEqual([
+      { text: '本を読む。', ja: true, parts: [{ text: '本', ruby: 'ほん' }, { text: 'を' }, { text: '読', ruby: 'よ' }, { text: 'む。' }] },
+      { text: '看書。', ja: false, parts: [{ text: '看書。' }] },
+      { text: '営業中', ja: true, parts: [{ text: '営業中', ruby: 'えいぎょうちゅう' }] },
+    ])
   })
 })
 
@@ -77,5 +85,28 @@ describe('例句裡標出這個字', () => {
     expect(marked('パンを買います。', 'いる', 'いる')).toBeNull()
     expect(markWord('', '猫')).toBeNull()
     expect(markWord('猫がいる。', '')).toBeNull()
+  })
+})
+
+describe('標了假名的句子裡標出這個字', () => {
+  // 標出來的寫成 *…*,假名寫成 {字|讀音}
+  const show = (line: string, expression: string, reading = '') => {
+    const { text, parts } = exampleLines(line)[0]
+    return markParts(parts, markWord(text, expression, reading))
+      .map((p) => { const s = p.ruby === undefined ? p.text : `{${p.text}|${p.ruby}}`; return p.mark ? `*${s}*` : s }).join('').replace(/\*\*/g, '')
+  }
+
+  it('假名和標記各標各的', () => {
+    expect(show('毎朝[まいあさ]パンを 食[た]べます。', '食べる', 'たべる')).toBe('{毎朝|まいあさ}パンを*{食|た}べます*。')
+    expect(show('食べ物[たべもの]を 買[か]います。', '食べ物', 'たべもの')).toBe('*{食べ物|たべもの}*を{買|か}います。')
+    expect(show('わたしは 学生[がくせい]です。', '私', 'わたし')).toBe('*わたし*は{学生|がくせい}です。')
+  })
+
+  it('這個字只是標音那一段的一部分:整段標,不把讀音切開', () => {
+    expect(show('日本語[にほんご]を 話[はな]す。', '日本', 'にほん')).toBe('*{日本語|にほんご}*を{話|はな}す。')
+  })
+
+  it('找不到這個字:不標,假名照樣有', () => {
+    expect(show('雨[あめ]が 降[ふ]る。', '猫', 'ねこ')).toBe('{雨|あめ}が{降|ふ}る。')
   })
 })

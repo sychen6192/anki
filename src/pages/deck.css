@@ -83,8 +83,6 @@
 /* 怎麼標的說明:keep-all 只在標點(「」，)換行,320 寬才不會把「複習」拆成兩行。
    搜尋那句不用:長的搜尋字會整串被推到下一行,「找不到」孤零零留在上面 */
 .list-empty .hint { word-break: keep-all; overflow-wrap: anywhere; }
-/* 欄位底下的提示與錯誤:貼著上面那一欄(表單的 gap 是 16px) */
-.accent-hint, .example-hint, .field-err { margin-top: -8px; padding: 0 2px; }
 .list-count { text-align: center; color: var(--text-2); font-size: var(--fs-footnote); margin-top: 14px; }
 
 /* 搜尋頁(所有牌組) */

@@ -4,7 +4,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { PitchAccent } from '../components/PitchAccent'
 import { isSpeechSupported, readAutoSpeak, speak, writeAutoSpeak } from '../lib/speak'
 import { ExampleBlock } from '../components/ExampleBlock'
-import { EXAMPLE_PLACEHOLDER } from '../lib/example'
+import { ExampleField } from '../components/ExampleField'
 import { SpeakerIcon } from '../components/SpeakerIcon'
 import {
   ArchiveIcon, CheckIcon, CloseIcon, MoreIcon, PencilIcon, SkipIcon, UndoIcon,
@@ -818,10 +818,7 @@ export default function Review() {
               <input ref={editMeaningRef} value={editing.meaning} placeholder="例如 讀書、用功" maxLength={MAX_FIELD_CHARS} enterKeyHint="done"
                 onChange={(e) => setEditing({ ...editing, meaning: e.target.value })} />
             </label>
-            <label className="field"><span className="field-label">例句（可空）</span>
-              <textarea lang="ja" rows={2} placeholder={EXAMPLE_PLACEHOLDER} value={editing.example} maxLength={MAX_FIELD_CHARS}
-                onChange={(e) => setEditing({ ...editing, example: e.target.value })} />
-            </label>
+            <ExampleField value={editing.example} onChange={(example) => setEditing({ ...editing, example })} />
             <label className="field"><span className="field-label">重音（可空）</span>
               <input value={editing.accent} placeholder="例如 0 或 0,3" autoCapitalize="off" autoCorrect="off" maxLength={MAX_FIELD_CHARS}
                 onChange={(e) => setEditing({ ...editing, accent: e.target.value })} />

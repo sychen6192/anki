@@ -185,6 +185,8 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field-label { font-size: var(--fs-footnote); font-weight: 500; color: var(--text-2); }
 .field-hint { font-size: var(--fs-caption); color: var(--text-2); }
+/* 欄位底下的提示與錯誤:貼著上面那一欄(表單的 gap 是 16px) */
+.example-hint, .accent-hint, .field-err { margin-top: -8px; padding: 0 2px; }
 .field-row { display: flex; gap: 8px; align-items: flex-end; }
 .field-row > .field { flex: 1; min-width: 0; }
 /* 沒有欄位標題、直接放輸入框的(設定頁的金鑰 +「貼上」):一樣撐滿,320 寬時不把按鈕擠出去 */

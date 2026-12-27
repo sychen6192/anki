@@ -12,6 +12,7 @@ import {
   autoMapHeaders, decodeCsvBytes, encodingNote as describeEncoding, mapRows, parseCsv,
   type CsvMapping, type ParsedRow,
 } from '../lib/csv'
+import { stripRuby } from '../lib/ruby'
 import { MAX_FIELD_CHARS } from '../../shared/limits'
 import { parseApkg, type ApkgParse } from '../lib/apkg'
 import { autoMapFields, mapApkgNotes, type ApkgMapping } from '../lib/apkgMap'
@@ -711,7 +712,7 @@ export default function ImportPage() {
                           <tr key={i}>
                             <td lang="ja">{clip(r.expression, 30)}</td><td lang="ja">{clip(r.reading, 30)}</td>
                             <td>{clip(r.meaning, 30)}</td><td>{clip(r.accent, 30)}</td>
-                            {hasExample && <td lang="ja">{clip(r.example.split('\n')[0], 30)}</td>}
+                            {hasExample && <td lang="ja">{clip(stripRuby(r.example.split('\n')[0]), 30)}</td>}
                           </tr>
                         ))}
                       </tbody>

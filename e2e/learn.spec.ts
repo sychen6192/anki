@@ -94,6 +94,48 @@ test('誤刪牌組:馬上復原,或之後到設定復原', async ({ app }) => {
   await expect(deck).toBeVisible()
 })
 
+test('例句的漢字標上假名:唸的時候不含讀音;在設定關掉就不標', async ({ app }) => {
+  const page = await app.open('/', (context) => context.addInitScript(() => {
+    const voice = { lang: 'ja-JP', name: 'Kyoko', localService: true, default: true, voiceURI: 'ja' }
+    speechSynthesis.getVoices = () => [voice as SpeechSynthesisVoice]
+    // 記下要唸的字就好。這個假的語音不是真的 SpeechSynthesisVoice,不能塞給 utterance
+    Object.defineProperty(SpeechSynthesisUtterance.prototype, 'voice', { set: () => {} })
+    speechSynthesis.speak = (u) => { document.documentElement.dataset.spoken = u.text }
+  }))
+  await page.goto('/import?mode=templates')
+  await page.getByRole('button', { name: /^N5 動詞 / }).click()
+  await page.getByRole('button', { name: '加入這副牌組' }).click()
+  await page.getByRole('link', { name: '開始複習' }).click()
+  const flip = async () => {
+    await expect(async () => {
+      await page.getByRole('button', { name: '顯示答案' }).click({ timeout: 500 })
+      await expect(page.getByRole('button', { name: /^普通/ })).toBeVisible({ timeout: 300 })
+    }).toPass()
+  }
+  await flip()
+  const example = page.locator('.example-ja')
+  await expect(example.locator('rt')).toHaveText(['まいあさ', 'た'])
+  await expect(example.locator('b')).toHaveText(['食た', 'べます'])
+  await page.getByRole('button', { name: '播放例句' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-spoken', '毎朝パンを食べます。')
+
+  // 自己寫的例句也一樣
+  await menu(page, '編輯這張')
+  const sheet = page.getByRole('dialog', { name: '編輯卡片' })
+  await expect(sheet.getByLabel('例句')).toHaveValue('毎朝[まいあさ]パンを 食[た]べます。\n每天早上吃麵包。')
+  await sheet.getByLabel('例句').fill('朝[あさ]ごはんを食[た]べた。')
+  await sheet.getByRole('button', { name: '儲存' }).click()
+  await expect(example.locator('rt')).toHaveText(['あさ', 'た'])
+  await expect(example).toHaveText('朝あさごはんを食たべた。')
+
+  await page.goto('/settings')
+  await page.getByRole('switch', { name: '例句的漢字標上假名' }).uncheck()
+  await page.goto('/review/all')
+  await flip()
+  await expect(example).toHaveText('朝ごはんを食べた。')
+  await expect(example.locator('b')).toHaveText('食べた')
+})
+
 test('裝置沒有日文語音:按喇叭說原因,不是沒反應', async ({ app }) => {
   const page = await app.open('/', (context) => context.addInitScript(() => {
     // 只有中文語音的手機。真的唸不唸得出來要看裝置,這裡只看畫面怎麼說
