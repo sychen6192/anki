@@ -208,7 +208,8 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 /* 搜尋框:放大鏡 + 清除鈕 */
 .search-field { position: relative; display: flex; align-items: center; }
 .search-field > svg { position: absolute; left: 10px; color: var(--text-3); pointer-events: none; }
-.search-field input { padding-left: 36px; padding-right: 40px; min-height: 40px; }
+/* appearance:舊的 Safari(iOS 15)會在搜尋框外面多畫一圈系統的方框 */
+.search-field input { appearance: none; -webkit-appearance: none; padding-left: 36px; padding-right: 40px; min-height: 40px; }
 .search-field input::-webkit-search-cancel-button { display: none; }
 .search-clear {
   position: absolute; right: 2px; width: 40px; height: 40px;
@@ -446,7 +447,7 @@ dialog { color: var(--text); }
 .sheet {
   position: fixed; inset: auto 0 calc(100% - var(--vv-top, 0px) - var(--vvh, 100%)) 0;
   width: 100%; max-width: 560px; height: auto;
-  max-height: calc(var(--vvh, 100dvh) - var(--safe-top) - 12px);
+  max-height: calc(var(--vvh, var(--screen-h)) - var(--safe-top) - 12px);
   margin: 0 auto; padding: 0; border: none;
   border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   background: var(--sheet-bg);
@@ -460,7 +461,7 @@ dialog { color: var(--text); }
 .sheet:not([open]) { display: none; }
 .sheet.full {
   inset: calc(var(--vv-top, 0px) + var(--safe-top) + 10px) 0 auto 0;
-  height: calc(var(--vvh, 100dvh) - var(--safe-top) - 10px); max-height: none;
+  height: calc(var(--vvh, var(--screen-h)) - var(--safe-top) - 10px); max-height: none;
 }
 .sheet::backdrop { background: rgb(0 0 0 / 0.38); }
 .sheet[open] { animation: sheet-up .3s cubic-bezier(.2, .8, .2, 1); }
@@ -499,7 +500,7 @@ dialog[data-closing], dialog[data-closing]::backdrop { pointer-events: none; }
   .sheet, .sheet.full {
     inset: var(--vv-top, 0px) 0 calc(100% - var(--vv-top, 0px) - var(--vvh, 100%)) 0;
     margin: auto; height: auto;
-    max-height: min(86vh, 760px, calc(var(--vvh, 100dvh) - 24px));
+    max-height: min(86vh, 760px, calc(var(--vvh, var(--screen-h)) - 24px));
     border-radius: var(--radius-xl);
   }
   /* 上下都有 inset 時 height: auto 會撐到 max-height(一個欄位的「新增牌組」也開成一大片):
@@ -516,14 +517,14 @@ dialog[data-closing], dialog[data-closing]::backdrop { pointer-events: none; }
   width: 100%; max-width: 480px; margin: 0 auto;
   padding: 0 8px calc(8px + var(--safe-bottom));
   border: none; background: transparent; box-shadow: none;
-  max-height: 100dvh; overflow: visible;
+  max-height: var(--screen-h); overflow: visible;
 }
 .action-sheet::backdrop { background: rgb(0 0 0 / 0.38); }
 .action-sheet[open] { animation: sheet-up .28s cubic-bezier(.2, .8, .2, 1); }
 .action-sheet[data-closing] { animation: sheet-down .2s cubic-bezier(.4, 0, 1, 1) forwards; }
 .action-group {
   background: var(--elevated); border-radius: var(--radius-button-lg); overflow: hidden;
-  max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 100px); overflow-y: auto;
+  max-height: calc(var(--screen-h) - var(--safe-top) - var(--safe-bottom) - 100px); overflow-y: auto;
 }
 .action-group + .action-group { margin-top: 8px; }
 .action-head { padding: 14px 16px 12px; text-align: center; border-bottom: 0.5px solid var(--separator); }

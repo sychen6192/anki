@@ -621,7 +621,10 @@ iPhone、iPad 的 iOS 15.4 以上;Chrome、Edge 92 以上;Firefox 98 以上;Mac 
 - 打包時照這個範圍轉換語法(`vite.config.ts` 的 `TARGET`)。更舊的瀏覽器會看到「這個瀏覽器的版本太舊」和要更新到哪一版(`public/boot.js`):
   少了產生代號、對話框這兩個功能,打得開也存不了東西。要改支援的範圍,這兩個地方和這一段要一起改
 - 樣式用到比較新的寫法時(`color-mix`、`:has`)要想一下舊的瀏覽器會怎樣:少一層淡底沒關係,字疊在一起就要補
-  (`src/styles/components.css` 最後一段)。值裡有 `var()` 的,在前面多寫一行備用值沒有用,要用 `@supports`
+  (`src/styles/components.css` 最後一段)。值裡有 `var()` 的,在前面多寫一行備用值沒有用,要用 `@supports`。
+  長度單位(`dvh`、`cqi`)不認得時整條無效、字會縮得很小,所以只能寫在有備案的地方,`test/cssFallback.test.ts` 會檢查
+- 自動測試只跑最新的 Chromium。舊的要自己看:範圍裡最舊的 Chrome 92、和 iOS 15.4 同一版核心的 WebKitGTK 2.36,
+  上面每個主要功能都走過一遍(2026 年 12 月)
 
 ### 打不開的時候
 

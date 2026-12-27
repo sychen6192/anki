@@ -151,16 +151,18 @@ export default function DeckDetail() {
     return () => io.disconnect()
   }, [sentinel, notes, search])
 
-  // 選取模式底部的動作列會依寬度與已選的數字換行,高度不固定:量出來給提示條讓位(deck.css 的 --batch-h)
+  // 選取模式底部的動作列會依寬度與已選的數字換行,高度不固定:量出來給列表底部和提示條讓位(deck.css 的 --batch-h)。
+  // 掛 class 而不用 :has(.batch-bar):Chrome 104、Firefox 120 以前沒有 :has,提示條會疊在動作列上、列表底部會被它蓋住
   useEffect(() => {
     const bar = batchBar.current
     const page = bar?.closest<HTMLElement>('.page')
-    if (!selecting || bar == null || page == null || typeof ResizeObserver !== 'function') return
+    if (!selecting || bar == null || page == null) return
     const measure = () => page.style.setProperty('--batch-h', `${bar.offsetHeight}px`)
     measure()
+    page.classList.add('with-batch-bar')
     const ro = new ResizeObserver(measure)
     ro.observe(bar)
-    return () => { ro.disconnect(); page.style.removeProperty('--batch-h') }
+    return () => { ro.disconnect(); page.classList.remove('with-batch-bar'); page.style.removeProperty('--batch-h') }
   }, [selecting])
   const [errMsg, setErrMsg] = useState<string | null>(null)
   const [looking, setLooking] = useState(false)

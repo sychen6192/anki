@@ -1,3 +1,4 @@
+import type { Locator } from '@playwright/test'
 import { addTemplate, confirm, expect, KEY, menu, rate, test, toast } from './app'
 
 test('第一次打開:挑範本、背幾張、按錯復原,統計和首頁的數字都對', async ({ app }) => {
@@ -192,4 +193,34 @@ test('裝置沒有日文語音:按喇叭說原因,不是沒反應', async ({ app
   await expect(page.getByText(why)).toHaveCount(0)
   await page.getByRole('switch', { name: '翻面自動唸讀音' }).check()
   await expect(page.getByText(why)).toBeVisible()
+})
+
+test('一次選好幾個字:標成已經會了、馬上復原;列表底部和提示都不會被底下那排按鈕蓋住', async ({ app }) => {
+  const page = await app.open()
+  await addTemplate(page, '招呼與常用句')
+  await menu(page, '選取多個字')
+  const bar = page.getByRole('region', { name: '批次操作' })
+  const rows = page.locator('.note-row')
+  const last = rows.last()
+  await page.locator('.scroller').evaluate((el) => { el.scrollTop = el.scrollHeight })
+  const top = async () => (await bar.boundingBox())!.y
+  const bottom = async (el: Locator) => { const box = (await el.boundingBox())!; return box.y + box.height }
+  expect(await bottom(page.locator('.list-count'))).toBeLessThanOrEqual(await top())
+  await last.click()
+  await rows.nth(-2).click()
+  await expect(bar).toContainText('已選 2 個字')
+  await expect(last).toHaveAttribute('aria-pressed', 'true')
+
+  await bar.getByRole('button', { name: '已經會了' }).click()
+  const said = toast(page, '已把 2 個字標為「已經會了」')
+  await expect(said).toBeVisible()
+  await expect(last).toContainText('已會')
+  await expect.poll(async () => await top() - await bottom(said)).toBeGreaterThan(0)
+  await said.getByRole('button', { name: '復原' }).click()
+  await expect(last).not.toContainText('已會')
+
+  // 離開選取模式,底下多讓出來的空白就收掉
+  await page.getByRole('button', { name: '完成' }).first().click()
+  await expect(bar).toBeHidden()
+  await expect(page.locator('main.page')).toHaveClass('page')
 })
