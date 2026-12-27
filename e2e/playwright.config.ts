@@ -14,6 +14,11 @@ export default defineConfig({
   timeout: 45_000,
   expect: { timeout: 10_000 },
   reporter: process.env.CI ? [['github'], ['list']] : 'list',
+  // restore.spec.ts 會從外面改資料庫的檔案,和別的測試同時跑會互相干擾:等其他的都跑完
+  projects: [
+    { name: 'app', testIgnore: 'restore.spec.ts' },
+    { name: 'restore', testMatch: 'restore.spec.ts', dependencies: ['app'] },
+  ],
   use: {
     ...devices['Pixel 7'],
     // 完整的 Chromium(新的 headless 模式):精簡版的 headless shell 永遠不給通知權限,每天的提醒測不了

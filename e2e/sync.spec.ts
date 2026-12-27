@@ -1,6 +1,4 @@
-import { execFileSync } from 'node:child_process'
 import { addTemplate, confirm, expect, menu, rate, startSync, syncNow, test, toast } from './app'
-import { ROOT, STATE } from './server'
 
 test('兩台裝置:輸入金鑰就接上,進度、刪除、復原都會跟著走', async ({ app }) => {
   const phone = await app.open()
@@ -37,31 +35,6 @@ test('兩台裝置:輸入金鑰就接上,進度、刪除、復原都會跟著走
   await phone.getByRole('link', { name: '牌組' }).click()
   await expect(phone.getByRole('link', { name: /家人與稱呼.*36 個字/ })).toBeVisible()
   await expect(phone.getByText('今天還有 19 張')).toBeVisible()
-})
-
-test('伺服器的資料庫還原到以前:裝置下次同步把缺的補回去,之後才接上的裝置拿得到全部', async ({ app }) => {
-  const phone = await app.open()
-  await addTemplate(phone, '家人與稱呼')
-  const key = await startSync(phone)
-  await phone.getByRole('link', { name: '牌組' }).click()
-  await phone.getByRole('link', { name: '開始複習' }).click()
-  await rate(phone, '簡單')
-  await syncNow(phone)
-
-  // 還原到剛建立牌組、還沒有字的時候(scripts/restore-db.mjs 做完之後的樣子)
-  const wiped = ['notes', 'cards', 'review_logs'].map((t) => `DELETE FROM ${t} WHERE namespace = '${key}'`)
-  execFileSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'd1', 'execute', 'anki-pwa', '--local', '--persist-to', STATE, '--command',
-    `${wiped.join('; ')}; INSERT INTO meta (key, value) VALUES ('restored_at', unixepoch()) ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
-  ], { cwd: ROOT, stdio: 'ignore' })
-
-  await syncNow(phone)
-  const laptop = await app.open('/settings?key=1')
-  await laptop.getByLabel('已有的同步金鑰').fill(key)
-  await laptop.getByRole('button', { name: '使用這組金鑰' }).click()
-  await expect(laptop.getByText('已連上，下載了 1 副牌組、36 個字').first()).toBeVisible()
-  await laptop.getByRole('button', { name: '完成' }).click()
-  await laptop.getByRole('link', { name: '牌組' }).click()
-  await expect(laptop.getByText('已複習 1 次')).toBeVisible()
 })
 
 test('沒有網路:照樣打開、背、加字,恢復後補傳到別台', async ({ app }) => {
