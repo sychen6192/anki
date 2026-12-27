@@ -9,9 +9,10 @@ import { importRows, type ImportTarget } from '../db/importRows'
 import { liveNotesOf } from '../db/queries'
 import { requestSync } from '../lib/sync'
 import {
-  autoMapHeaders, decodeCsvBytes, encodingNote as describeEncoding, mapRows, parseCsv,
+  autoMapHeaders, columnExamples, decodeCsvBytes, encodingNote as describeEncoding, mapRows, parseCsv, skipTitles,
   type CsvMapping, type ParsedRow,
 } from '../lib/csv'
+import { firstSheet, readExcel, type Sheet } from '../lib/xlsx'
 import { stripRuby } from '../lib/ruby'
 import { MAX_FIELD_CHARS } from '../../shared/limits'
 import { parseApkg, type ApkgParse } from '../lib/apkg'
@@ -39,14 +40,19 @@ const OPTIONAL_FIELDS = new Set<MappingField>(['reading', 'accent', 'example', '
 // 一格例句超過這麼多行,多半是少了一個引號、後面幾列被併了進來
 const MAX_EXAMPLE_LINES = 8
 
+/** csv 是「表格」:Excel 檔、CSV 檔、貼上的字 */
 type Mode = 'csv' | 'apkg' | 'templates' | 'share'
 
 const MODE_LABELS: readonly (readonly [Mode, string])[] = [
-  ['templates', '範本'], ['csv', 'CSV'], ['apkg', 'Anki'], ['share', '分享連結'],
+  ['templates', '範本'], ['csv', 'Excel'], ['apkg', 'Anki'], ['share', '分享連結'],
 ]
 const MODE_TITLES: Record<Mode, string> = {
-  templates: '從範本加入', csv: '匯入 CSV', apkg: '匯入 Anki 牌組', share: '貼上分享連結',
+  templates: '從範本加入', csv: '匯入 Excel 或 CSV', apkg: '匯入 Anki 牌組', share: '貼上分享連結',
 }
+/** 選檔案時看得到的種類。Excel 的「Unicode 文字」存成 .txt(tab 分隔),也一起收 */
+const TABLE_FILES = ['.xlsx', '.xlsm', '.xls', '.numbers', '.ods', '.csv', '.tsv', '.txt',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel',
+  'text/csv', 'text/tab-separated-values', 'text/plain'].join(',')
 // CSV 範例要用半形逗號(這是檔案格式,不是中文句子);用 join 組起來,標點轉換工具就不會碰它
 const CSV_EXAMPLE = ['単語', 'たんご', '單字'].join(',')
 const isMode = (m: string | null): m is Mode => m === 'csv' || m === 'apkg' || m === 'templates' || m === 'share'
@@ -224,6 +230,9 @@ export default function ImportPage() {
   const latest = useRef({ deckId, newDeckName, decks })
   latest.current = { deckId, newDeckName, decks }
 
+  // 表格的內容二選一:Excel 檔的工作表,或是文字(CSV 檔、貼上的)
+  const [sheets, setSheets] = useState<Sheet[]>([])
+  const [sheet, setSheet] = useState(0)
   const [text, setText] = useState('')
   // 選的檔案不是 UTF-8(Excel 的 Big5 / Shift_JIS)時的說明
   const [encodingNote, setEncodingNote] = useState('')
@@ -238,7 +247,9 @@ export default function ImportPage() {
   const [notetypeId, setNotetypeId] = useState('')
   // 調過的欄位對應,一種筆記類型記一份:換一副牌組再匯入,不用重調
   const [apkgMappings, setApkgMappings] = useState<Record<string, ApkgMapping>>({})
-  const [parsing, setParsing] = useState(false)
+  const [reading, setReading] = useState({ csv: false, apkg: false })
+  // 選的檔案讀不了的原因:放在選檔按鈕下面。匯入失敗的(errMsg)在最底下,和「匯入」放一起
+  const [fileErr, setFileErr] = useState('')
 
   // 分享:從連結打開(/import?share=code)是專用頁;在 App 裡則是「分享連結」分頁貼上
   const linkParam = searchParams.get('share')
@@ -291,7 +302,8 @@ export default function ImportPage() {
     setLoadNonce((n) => n + 1)
   }
 
-  const rows = useMemo(() => (text.trim() ? parseCsv(text) : []), [text])
+  const rows = useMemo(
+    () => skipTitles(sheets.length > 0 ? sheets[sheet].rows : text.trim() ? parseCsv(text) : []), [sheets, sheet, text])
   const dataRows = hasHeader ? rows.slice(1) : rows
   const csvParsed = mapping ? mapRows(dataRows, mapping) : []
 
@@ -318,12 +330,14 @@ export default function ImportPage() {
   // 檔案裡有幾個字在 Anki 背過(匯出時勾了「包含排程資訊」才有)
   const learned = mode === 'apkg' ? apkgParsed.filter((r) => r.progress?.forward).length : 0
   const activeMapping: CsvMapping | ApkgMapping | null = mode === 'csv' ? mapping : apkgMapping
-  const fieldOptions = mode === 'csv' ? (rows[0] ?? []) : mode === 'apkg' ? (notetype?.fieldNames ?? []) : []
+  const fieldOptions = mode === 'csv' ? columnExamples(rows) : mode === 'apkg' ? (notetype?.fieldNames ?? []) : []
   const labels = FIELD_LABELS
   const hasExample = activeMapping !== null && (activeMapping.example !== null || activeMapping.exampleTranslation !== null)
   // 每一列都只有一欄(沒有逗號或 Tab):欄位對應選不出「意思」,改講清楚檔案要長什麼樣子。
   // 看每一列,不只看第一列:第一列可能是只有一格的標題,底下才是好幾欄的資料
   const oneColumn = mode === 'csv' && rows.length > 0 && rows.every((r) => r.length < 2)
+  // 引號、換行的問題只有文字檔才有;Excel 的一格本來就可以好幾行
+  const fromExcel = mode === 'csv' && sheets.length > 0
 
   // 預覽底下的說明,有幾句接幾句
   const missing = sourceCount - parsed.length - tooLong
@@ -337,10 +351,10 @@ export default function ImportPage() {
         ? `有 ${missing} 列缺少單字或意思${missingLabel ? `（${missing > 1 ? '例如' : ''}「${clip(missingLabel, 12)}」那一列）` : ''}，不會匯入。`
         : `有 ${missing} 個缺少單字或意思，不會匯入。`,
     tooLong > 0
-      ? `有 ${tooLong} 列某一格超過 ${MAX_FIELD_CHARS.toLocaleString()} 字（多半是少了一個引號，後面整段被當成同一格），不會匯入。` : '',
+      ? `有 ${tooLong} 列某一格超過 ${MAX_FIELD_CHARS.toLocaleString()} 字${fromExcel ? '' : '（多半是少了一個引號，後面整段被當成同一格）'}，不會匯入。` : '',
     // 少了引號但還沒長到 MAX_FIELD_CHARS:後面幾列默默併成一格,字數變少卻沒有任何說明。
     // 只提醒不擋:意思本來就可以分好幾行。例句分行更常見,行數多到不像例句才提
-    mode === 'csv' && csvParsed.some((r) => r.expression.includes('\n') || r.reading.includes('\n') || r.meaning.includes('\n')
+    mode === 'csv' && !fromExcel && csvParsed.some((r) => r.expression.includes('\n') || r.reading.includes('\n') || r.meaning.includes('\n')
       || r.example.split('\n').length > MAX_EXAMPLE_LINES)
       ? '有一格裡面有換行。如果預覽的字數比你的表少，多半是少了一個引號，後面幾列被併進同一格了。' : '',
     // 放在這裡不放標題:標題是一個區段名稱,寫成一整句會換成兩行
@@ -354,7 +368,9 @@ export default function ImportPage() {
     setMode(next)
     setSummary(null)
     setErrMsg('')
+    setFileErr('')
     setFileName('')
+    if (sheets.length > 0) { setSheets([]); mapColumns([]) }
     // 目標牌組回到打開這頁時的樣子:剛匯入的 CSV 不該變成 Anki 牌組的目標,上一個檔案自動填的名稱也清掉
     setDeckId(initialDeck.current ?? 'new')
     autoTarget.current = null
@@ -381,23 +397,36 @@ export default function ImportPage() {
     setErrMsg('')
   }
 
-  const onTextLoaded = (t: string) => {
+  /** 換了一份表格(檔案、工作表、貼上的字):重新對應欄位 */
+  const mapColumns = (table: string[][]) => {
     formChanged()
-    setText(t)
     setSummary(null)
-    const first = parseCsv(t)[0]
-    if (!first) { setMapping(null); firstRowKey.current = ''; return }
-    const key = JSON.stringify(first)
+    setFileErr('')
+    const top = skipTitles(table)
+    if (top.length === 0) { setMapping(null); firstRowKey.current = ''; return }
+    const key = JSON.stringify(top[0])
     if (key === firstRowKey.current) return
     firstRowKey.current = key
-    const auto = autoMapHeaders(first)
+    const auto = autoMapHeaders(top[0])
+    const width = columnExamples(top).length
     setMapping(auto ?? {
       expression: 0,
-      reading: first.length > 2 ? 1 : null,
-      meaning: first.length > 2 ? 2 : 1,
+      reading: width > 2 ? 1 : null,
+      meaning: width > 2 ? 2 : 1,
       accent: null, example: null, exampleTranslation: null,
     })
     setHasHeader(auto !== null)
+  }
+  const onTextLoaded = (t: string) => {
+    setText(t)
+    setSheets([])
+    mapColumns(t.trim() ? parseCsv(t) : [])
+  }
+  const onSheet = (all: Sheet[], i: number) => {
+    setText('')
+    setSheets(all)
+    setSheet(i)
+    mapColumns(all[i].rows)
   }
 
   /**
@@ -425,36 +454,43 @@ export default function ImportPage() {
     setDeckId(same?.id ?? 'new')
   }
 
-  const onCsvFile = async (file: File) => {
+  const onTableFile = async (file: File) => {
     // 讀檔之前就算表單改了:匯入剛好在讀檔的空檔跑完,不能把目標切回上一副
     formChanged()
     setErrMsg('')
+    setFileErr('')
+    // 小的檔案一眨眼就好,不要閃一下「解析中」讓版面跳動
+    setReading((r) => ({ ...r, csv: file.size > 500_000 }))
     const pick = ++picks.current.csv
     const current = () => pick === picks.current.csv && modeRef.current === 'csv'
-    let bytes: ArrayBuffer
     try {
-      bytes = await file.arrayBuffer()
+      const all = await readExcel(file)
+      const plain = all === null ? decodeCsvBytes(await file.arrayBuffer()) : null
+      if (!current()) return
+      // 圖片、PDF 之類的不是文字
+      if (plain?.text.includes('\0')) throw new Error('讀不懂這個檔案。請選 Excel（.xlsx）、CSV 或文字檔')
+      setFileName(file.name)
+      applyFileName(file.name.replace(/\.(xlsx|xlsm|csv|tsv|txt)$/i, ''))
+      // Excel 存的 CSV 常是 Big5 / Shift_JIS / UTF-16:自動認出來,並說一聲
+      setEncodingNote(plain === null ? '' : describeEncoding(plain.encoding))
+      if (all !== null) onSheet(all, firstSheet(all))
+      else if (plain !== null) onTextLoaded(plain.text)
     } catch (e) {
-      // 讀不到(還在雲端硬碟、選完又刪掉了):原本那份留著,檔名也不換
-      if (current()) setErrMsg(errorText(e))
-      return
+      // 讀不到(還在雲端硬碟、選完又刪掉了)或選錯檔案:原本那份留著,檔名也不換
+      if (current()) setFileErr(errorText(e))
+    } finally {
+      if (pick === picks.current.csv) setReading((r) => ({ ...r, csv: false }))
     }
-    if (!current()) return
-    setFileName(file.name)
-    applyFileName(file.name.replace(/\.(csv|tsv|txt)$/i, ''))
-    // Excel 存的 CSV 常是 Big5 / Shift_JIS / UTF-16:自動認出來,並說一聲
-    const { text: decoded, encoding } = decodeCsvBytes(bytes)
-    setEncodingNote(describeEncoding(encoding))
-    onTextLoaded(decoded)
   }
 
   const onApkgFile = async (file: File) => {
     formChanged()
     setSummary(null)
     setErrMsg('')
+    setFileErr('')
     setApkg(null)
     setFileName(file.name)
-    setParsing(true)
+    setReading((r) => ({ ...r, apkg: true }))
     const pick = ++picks.current.apkg
     const current = () => pick === picks.current.apkg
     try {
@@ -469,9 +505,9 @@ export default function ImportPage() {
       const main = decksIn(result.notes).reduce((a, b) => (b.noteCount > a.noteCount ? b : a), { name: '', noteCount: 0 })
       selectApkgDeck(main.name, file.name.replace(/\.(apkg|colpkg)$/i, ''))
     } catch (e) {
-      if (current() && modeRef.current === 'apkg') setErrMsg(errorText(e))
+      if (current() && modeRef.current === 'apkg') setFileErr(errorText(e))
     } finally {
-      if (current()) setParsing(false)
+      if (current()) setReading((r) => ({ ...r, apkg: false }))
     }
   }
 
@@ -588,7 +624,7 @@ export default function ImportPage() {
         <div className="import-body">
           {showBrowserNotice && <BrowserNotice inApp={inAppBrowser} />}
           {shareCard}
-          <p className="import-alt"><Link to="/import" className="link">改用範本、CSV 或 Anki 牌組匯入</Link></p>
+          <p className="import-alt"><Link to="/import" className="link">改用範本、Excel、CSV 或 Anki 牌組匯入</Link></p>
         </div>
         {liveRegion}
       </>
@@ -661,39 +697,42 @@ export default function ImportPage() {
         {(mode === 'csv' || mode === 'apkg') && (
           <>
             {mode === 'csv' ? (
-              <p className="import-intro">一列一個字：單字、讀音、意思，重音和例句可有可無。第一列可以是表頭，欄位會自動對應。</p>
+              <p className="import-intro">選 Excel（.xlsx）或 CSV 檔，一列一個字：單字、讀音、意思，重音和例句可有可無。第一列可以是表頭，欄位會自動對應。</p>
             ) : (
               <p className="import-intro">讀 Anki 匯出的 .apkg 或 .colpkg，圖片和音檔不帶。要接著原本的進度背，匯出 .apkg 時勾「包含排程資訊」。</p>
             )}
             <div className="file-row">
               <label className="file-pick">
-                {/* Excel 的「Unicode 文字」存成 .txt(tab 分隔),也一起收 */}
                 {/* 手機的選檔案畫面不看副檔名,看檔案類型,而它不認得 .apkg:限制的話可能整排變灰、選不到。選錯檔案讀的時候會說 */}
-                <input type="file" accept={mode === 'csv' ? '.csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain'
-                  : isTouchDevice() ? undefined : '.apkg,.colpkg'}
+                {/* .xls、.numbers、.ods 讀不了,但是選得到才看得到要怎麼轉存;灰掉的話只會以為 App 壞了 */}
+                <input type="file" accept={mode === 'csv' ? TABLE_FILES : isTouchDevice() ? undefined : '.apkg,.colpkg'}
                   onChange={(e) => {
                     const f = e.target.files?.[0]
                     e.target.value = '' // 清掉選檔紀錄,否則選同一個檔案第二次不會觸發
-                    if (f) void (mode === 'apkg' ? onApkgFile(f) : onCsvFile(f))
+                    if (f) void (mode === 'apkg' ? onApkgFile(f) : onTableFile(f))
                   }} />
                 <span className="btn tinted">{mode === 'csv' ? <FileIcon size={18} /> : <UploadIcon size={18} />}
-                  選擇{mode === 'csv' ? ' CSV ' : ' Anki '}檔</span>
+                  選擇{mode === 'csv' ? ' Excel 或 CSV ' : ' Anki '}檔</span>
               </label>
               {fileName !== '' && <span className="file-name">{fileName}</span>}
             </div>
+            {fileErr !== '' && <p className="err" role="alert">{fileErr}</p>}
+            {reading[mode] && <p className="hint import-status" role="status"><span className="spinner" aria-hidden="true" />解析中…</p>}
             {mode === 'csv' && encodingNote !== '' && fileName !== '' && <p className="hint">{encodingNote}</p>}
-            {mode === 'csv' && (
-              <textarea rows={5} placeholder={`或直接貼上 CSV 內容，例如：\n${CSV_EXAMPLE}`} value={text}
-                aria-label="CSV 內容" aria-describedby={oneColumn ? 'csv-one-column' : undefined}
+            {/* 選了 Excel 檔就收起來,不要一個空的框夾在檔案和工作表中間;換個分頁再回來就能貼上 */}
+            {mode === 'csv' && !fromExcel && (
+              <textarea rows={5} placeholder={`或直接貼上（從試算表複製也可以）：\n${CSV_EXAMPLE}`} value={text}
+                aria-label="貼上單字表" aria-describedby={oneColumn ? 'csv-one-column' : undefined}
                 onChange={(e) => { setFileName(''); onTextLoaded(e.target.value) }} />
             )}
             {/* 不用 role=alert:一邊在上面打第一列,一邊每打一個字就被大聲打斷。
                 手打的第一列還沒打完(只有一列、不是選的檔案)用灰色說明,不用紅字:還沒打到逗號不算打錯。
                 也不藏起來:用注音鍵盤的全形「，」打的那一列同樣只有一欄,要有一句話說為什麼沒有預覽 */}
             {oneColumn && (
-              <p className={rows.length > 1 || fileName !== '' ? 'err' : 'hint'} id="csv-one-column">每一列只讀到一欄。至少要有單字和意思兩欄，中間用逗號或 Tab 分開，例如：{CSV_EXAMPLE}</p>
+              <p className={rows.length > 1 || fileName !== '' ? 'err' : 'hint'} id="csv-one-column">{fromExcel
+                ? '這張工作表只有一欄。至少要有單字和意思兩欄，一欄放一種。'
+                : `每一列只讀到一欄。至少要有單字和意思兩欄，中間用逗號或 Tab 分開，例如：${CSV_EXAMPLE}`}</p>
             )}
-            {mode === 'apkg' && parsing && <p className="hint import-status" role="status"><span className="spinner" aria-hidden="true" />解析中…</p>}
             {mode === 'apkg' && (apkgDecks.length > 1 || notetypes.length > 1) && (
               <ListSection header="檔案裡的哪些字" footer={[
                 apkgDecks.length > 1 ? '一次匯入一副牌組；選上一層的，底下的也一起。' : '',
@@ -720,6 +759,17 @@ export default function ImportPage() {
               </ListSection>
             )}
 
+            {fromExcel && sheets.length > 1 && (
+              <ListSection footer="一次匯入一張。匯完一張再選下一張，會加進同一副牌組。">
+                <label className="row">
+                  <span className="row-main"><span className="row-title">工作表</span></span>
+                  <select className="row-select" aria-label="要匯入的工作表" value={sheet} onChange={(e) => onSheet(sheets, Number(e.target.value))}>
+                    {sheets.map((s, i) => <option key={i} value={i}>{s.name}（{s.rows.length} 列）</option>)}
+                  </select>
+                </label>
+              </ListSection>
+            )}
+
             {activeMapping && fieldOptions.length > 0 && !oneColumn && (
               <>
                 <ListSection header="欄位對應" footer="重音留空的字，匯入時會自動查字典。">
@@ -738,7 +788,8 @@ export default function ImportPage() {
                         {OPTIONAL_FIELDS.has(field) && <option value="">（無）</option>}
                         {fieldOptions.map((cell, i) => (
                           <option key={i} value={i}>
-                            {mode === 'csv' ? `第 ${i + 1} 欄（${cell}…）` : cell || `欄位 ${i + 1}`}
+                            {mode === 'csv' && !(hasHeader && cell !== '')
+                              ? `第 ${i + 1} 欄${cell === '' ? '' : `（${clip(cell, 20)}）`}` : clip(cell, 40) || `欄位 ${i + 1}`}
                           </option>
                         ))}
                       </select>

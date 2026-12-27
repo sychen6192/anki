@@ -725,10 +725,10 @@ export default function DeckDetail() {
         <div className="empty-state">
           <span className="empty-icon"><FileIcon size={28} /></span>
           <h2>還沒有卡片</h2>
-          <p>一張一張加，或是把整份單字表用 CSV 匯進來。</p>
+          <p>一張一張加，或是把整份單字表匯進來。</p>
           <div className="btn-stack">
             <button className="btn lg" onClick={() => openNew()}>新增卡片</button>
-            <Link to={`/import?mode=csv&deck=${deck.id}`} className="btn lg secondary">匯入 CSV</Link>
+            <Link to={`/import?mode=csv&deck=${deck.id}`} className="btn lg secondary">匯入 Excel 或 CSV</Link>
           </div>
         </div>
       ) : (

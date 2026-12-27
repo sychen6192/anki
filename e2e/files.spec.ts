@@ -28,6 +28,40 @@ test('匯入 CSV:欄位自動對應,同一份再匯一次不會多出重複的�
   await expect(page.getByLabel('例句（可空）')).toHaveValue('切符を買う。\n買車票。')
 })
 
+test('匯入 Excel 檔:跳過標題列對應欄位,一張工作表接一張,都進同一副牌組', async ({ app }) => {
+  const page = await app.open('/import?mode=csv')
+  const pick = (name: string, content: string | Uint8Array) => page.locator('input[type=file]').setInputFiles(file(name, 'application/octet-stream', content))
+  await pick('みんなの日本語.xlsx', await readFile(new URL('../test/fixtures/words.xlsx', import.meta.url)))
+  // 第一張是「說明」,自己跳到有表頭的那一張
+  const sheet = page.getByLabel('要匯入的工作表')
+  await expect(sheet.locator('option:checked')).toHaveText('第1課（5 列）')
+  await expect(page.getByRole('switch', { name: '第一列是表頭' })).toBeChecked()
+  await expect(page.locator('.preview tbody tr').first()).toHaveText('切符きっぷ車票0切符を買う。')
+  await page.getByRole('button', { name: '匯入 3 個字到「みんなの日本語」' }).click()
+  await expect(page.locator('.summary-title')).toHaveText('匯入 3 個字')
+  await sheet.selectOption('第2課（3 列）')
+  await page.getByRole('button', { name: '匯入 2 個字到「みんなの日本語」' }).click()
+  await expect(page.locator('.summary-title')).toHaveText('匯入 2 個字')
+
+  // 選到讀不了的檔案:說怎麼辦,原本那份還在
+  await pick('舊的.xls', new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, ...new Array<number>(600).fill(0)]))
+  await expect(page.getByRole('alert')).toContainText('這是舊版的 Excel 檔')
+  await expect(page.locator('.file-name')).toHaveText('みんなの日本語.xlsx')
+  await pick('照片.png', new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 13]))
+  await expect(page.getByRole('alert')).toContainText('讀不懂這個檔案')
+  // 改成貼上:換個分頁再回來就是空的。從試算表複製出來的是用 Tab 分開
+  await expect(page.getByLabel('貼上單字表')).toHaveCount(0)
+  await page.getByRole('radio', { name: '範本' }).click()
+  await page.getByRole('radio', { name: 'Excel' }).click()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await page.getByLabel('貼上單字表').fill('単語\t意味\n犬\t狗')
+  await expect(sheet).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /^匯入 1 個字到/ })).toBeVisible()
+
+  await page.goto('/')
+  await expect(page.getByRole('link', { name: /みんなの日本語.*5 個字/ })).toBeVisible()
+})
+
 test('匯入 Anki 牌組(.apkg)', async ({ app }) => {
   const page = await app.open('/import?mode=apkg')
   await page.locator('input[type=file]').setInputFiles(file('anime.apkg', 'application/octet-stream', await apkg()))

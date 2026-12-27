@@ -18,7 +18,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       const page = await app.open()
       for (const [path, heading] of [
         ['/', '牌組'], ['/search', '搜尋'], ['/stats', '統計'], ['/settings', '設定'], ['/guide', '使用說明'], ['/import?mode=templates', '從範本加入'],
-        ['/import?mode=csv', '匯入 CSV'], ['/import?mode=apkg', '匯入 Anki 牌組'], ['/import?mode=share', '貼上分享連結'],
+        ['/import?mode=csv', '匯入 Excel 或 CSV'], ['/import?mode=apkg', '匯入 Anki 牌組'], ['/import?mode=share', '貼上分享連結'],
         ['/privacy', '隱私權政策'], ['/terms', '使用條款'], ['/licenses', '授權與資料來源'], ['/nope', '找不到這個頁面'],
       ]) {
         await page.goto(path)

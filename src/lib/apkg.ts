@@ -179,7 +179,7 @@ function readCollection(db: Database, now: number): ApkgParse | null {
 const INCOMPLETE = '檔案不完整（可能只下載了一半）。請重新下載，或在 Anki 用「匯出」選 .apkg 格式重新匯出一次。'
 
 async function extractCollectionBytes(apkg: Blob): Promise<Uint8Array> {
-  const files = await zipEntries(apkg, COLLECTION_FILES.map((f) => f.name))
+  const files = await zipEntries(apkg, (name) => name === 'xl/workbook.xml' || COLLECTION_FILES.some((f) => f.name === name))
   if (files === null) {
     // 開頭是 zip、結尾的目錄卻不見了:下載到一半
     throw new Error(await apkg.slice(0, 4).text() === 'PK\u0003\u0004' ? INCOMPLETE
@@ -196,6 +196,7 @@ async function extractCollectionBytes(apkg: Blob): Promise<Uint8Array> {
     } catch { /* 和解不開 zip 一樣處理 */ }
     throw new Error(INCOMPLETE)
   }
+  if (files.size > 0) throw new Error('這是 Excel 檔，請切到上面的「Excel」再選一次')
   throw new Error('這不像是 Anki 牌組檔（.apkg）：裡面找不到單字資料。請在 Anki 用「匯出」選 .apkg 格式重新匯出一次。')
 }
 

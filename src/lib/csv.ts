@@ -99,6 +99,22 @@ export function autoMapHeaders(headers: string[]): CsvMapping | null {
   }
 }
 
+/** 只看最上面幾列:標題不會有很多行 */
+const TOP_ROWS = 5
+
+/** 表頭上面的標題(「N5 單字表」、更新日期)拿掉。底下要真的有認得出的表頭才拿:不然那可能是缺了意思的字,預覽要說 */
+export function skipTitles(rows: string[][]): string[][] {
+  const header = rows.slice(0, TOP_ROWS).findIndex((r) => autoMapHeaders(r) !== null)
+  return header > 0 ? rows.slice(header) : rows
+}
+
+/** 欄位對應的選單裡,每一欄舉一格當例子:第一列是標題、那一欄空著的話往下找 */
+export function columnExamples(rows: string[][]): string[] {
+  const top = rows.slice(0, TOP_ROWS)
+  const width = Math.max(0, ...top.map((r) => r.length))
+  return Array.from({ length: width }, (_, i) => top.map((r) => (r[i] ?? '').trim()).find((c) => c !== '') ?? '')
+}
+
 /** 例句和翻譯接成一段(日文一行、翻譯一行);每行去掉前後空白,空的就不留空行 */
 export function joinExample(...parts: string[]): string {
   return parts.flatMap((p) => p.split(/\r?\n/)).map((l) => l.trim()).filter((l) => l !== '').join('\n')
@@ -199,8 +215,8 @@ export function decodeCsvBytes(bytes: ArrayBuffer | Uint8Array): { text: string;
 export function encodingNote(encoding: TextEncodingName): string {
   if (encoding === 'utf-8') return ''
   if (encoding === 'unknown') {
-    return '看不出這個檔案用的是哪種編碼，下面的字可能是亂碼。在 Excel 用「另存新檔」選「CSV UTF-8」再匯入。'
+    return '看不出這個檔案用的是哪種編碼，下面的字可能是亂碼。有原本的 Excel 檔（.xlsx）的話，直接選它就好。'
   }
   const name = encoding === 'big5' ? 'Big5' : encoding === 'shift_jis' ? 'Shift_JIS' : 'UTF-16'
-  return `這個檔案是 ${name} 編碼，已自動轉換。字看起來不對的話，在 Excel 用「另存新檔」選「CSV UTF-8」再匯入。`
+  return `這個檔案是 ${name} 編碼，已自動轉換。字看起來不對的話，改選原本的 Excel 檔（.xlsx）。`
 }

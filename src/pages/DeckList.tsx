@@ -105,7 +105,7 @@ function NewDeckSheet({ open, onClose }: { open: boolean; onClose: () => void })
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：N3 單字" data-autofocus
             enterKeyHint="done" />
         </label>
-        <p className="hint">建好之後可以一張一張加卡片，也可以從「＋」匯入 CSV 或 Anki 牌組。</p>
+        <p className="hint">建好之後可以一張一張加卡片，也可以從「＋」匯入 Excel、CSV 或 Anki 牌組。</p>
       </form>
     </Sheet>
   )
@@ -209,7 +209,7 @@ export default function DeckList() {
   const addActions = [
     { label: '新增牌組', icon: <NewDeckIcon />, onSelect: () => setNewDeckOpen(true) },
     { label: '從範本加入', icon: <LayersIcon />, onSelect: () => navigate('/import?mode=templates') },
-    { label: '匯入 CSV', icon: <FileIcon />, onSelect: () => navigate('/import?mode=csv') },
+    { label: '匯入 Excel 或 CSV', icon: <FileIcon />, onSelect: () => navigate('/import?mode=csv') },
     { label: '匯入 Anki 牌組', icon: <UploadIcon />, onSelect: () => navigate('/import?mode=apkg') },
     { label: '貼上分享連結', icon: <LinkIcon />, onSelect: () => navigate('/import?mode=share') },
   ]

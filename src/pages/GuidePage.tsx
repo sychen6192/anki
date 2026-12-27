@@ -22,7 +22,7 @@ export default function GuidePage() {
         <ol className="guide-steps">
           <li>
             在「牌組」按右上的 <InlineIcon label="新增牌組或匯入"><PlusIcon size={15} /></InlineIcon>，
-            <Link to="/import?mode=templates" className="inline-link">挑一份範本</Link>（還不會假名就從五十音開始）、匯入自己的 CSV / Anki 牌組，或貼上朋友的分享連結
+            <Link to="/import?mode=templates" className="inline-link">挑一份範本</Link>（還不會假名就從五十音開始）、匯入自己的單字表（Excel、CSV、Anki），或貼上朋友的分享連結
           </li>
           <li>回「牌組」按「開始複習」；好幾副牌組會一起複習，也可以按每副右邊的 <InlineIcon label="複習"><PlayIcon size={10} /></InlineIcon> 單獨複習那一副</li>
           <li>先想答案 → 點卡片或「顯示答案」翻面 → 照記得的程度評分</li>
@@ -79,6 +79,15 @@ export default function GuidePage() {
         <p className="hint">
           漢字後面加上 [讀音]，像 <span lang="ja" className="nowrap">毎日[まいにち]</span>，假名就標在字的上面。看得懂之後想自己唸，到<Link to="/settings" className="inline-link">設定</Link>把「例句的漢字標上假名」關掉。
         </p>
+      </section>
+
+      <section className="guide-card card">
+        <h2>匯入自己的單字表</h2>
+        <ul className="guide-list">
+          <li><Link to="/import?mode=csv" className="inline-link">選 Excel（.xlsx）或 CSV 檔</Link>。用 Google 試算表、Numbers 的話，先匯出成 Excel</li>
+          <li>一列一個字。第一列寫「單字、讀音、意思、重音、例句」，欄位就會自動對應；順序不拘，一定要有的只有單字和意思</li>
+          <li>之後在表格裡加了新的字，同一個檔案再匯一次就好：已經有的會跳過，進度不變</li>
+        </ul>
       </section>
 
       <section className="guide-card card">

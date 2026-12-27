@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  parseCsv, autoMapHeaders, mapRows, noteKey, dedupeRows, exportCsv, findDuplicateNote, decodeCsvBytes, encodingNote,
+  parseCsv, autoMapHeaders, mapRows, noteKey, dedupeRows, exportCsv, findDuplicateNote, decodeCsvBytes, encodingNote, skipTitles, columnExamples,
 } from '../src/lib/csv'
 import type { NoteRecord } from '../shared/types'
 
@@ -18,6 +18,24 @@ describe('parseCsv', () => {
     const rows = parseCsv(VOCAB_SAMPLE)
     expect(rows).toHaveLength(5)
     expect(rows[4][3]).toBe('引用,引述')
+  })
+})
+
+describe('表頭上面的標題', () => {
+  const header = ['單字', '讀音', '意思'], word = ['切符', 'きっぷ', '車票']
+  it('底下幾列就有表頭的才拿掉;沒有的話每一列都留著,可能是缺了意思的字', () => {
+    expect(skipTitles([['N5 單字表'], ['', '更新：', '3月4日'], header, word])).toEqual([header, word])
+    expect(skipTitles([header, word])).toEqual([header, word])
+    expect(skipTitles([['食べる', '', ''], word])).toEqual([['食べる', '', ''], word])
+    // 中間又出現一次表頭(好幾課接在一起)不能把前面的字丟掉
+    const joined = [word, word, word, word, word, word, header, word]
+    expect(skipTitles(joined)).toBe(joined)
+    expect(skipTitles([])).toEqual([])
+  })
+  it('欄位的例子:那一欄上面空著就往下找,寬度看最寬的那一列', () => {
+    expect(columnExamples([['N5 單字表'], word, ['荷物', 'にもつ', '行李', '1']])).toEqual(['N5 單字表', 'きっぷ', '車票', '1'])
+    expect(columnExamples([['a', ' '], ['b', '']])).toEqual(['a', ''])
+    expect(columnExamples([])).toEqual([])
   })
 })
 

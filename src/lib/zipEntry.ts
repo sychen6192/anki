@@ -1,5 +1,5 @@
 /**
- * 從 zip 裡只拿需要的檔案:先讀最後面的目錄,再讀那個檔案所在的那一段。
+ * 從 zip 裡只拿需要的檔案(Anki 牌組、Excel 檔都是一包 zip):先讀最後面的目錄,再讀那個檔案所在的那一段。
  * Anki 牌組多半帶著語音和圖片,一包幾百 MB,而我們只要裡面的單字資料庫 —— 整包讀進來的話,手機的分頁會直接當掉。
  */
 import { inflateSync } from 'fflate'
@@ -9,7 +9,7 @@ const ENTRY = 0x02014b50
 const LOCAL = 0x04034b50
 /** 目錄的位置寫在檔案結尾:22 個位元組,後面最多再接 65,535 個字的註解 */
 const TAIL = 22 + 65_535
-/** 4 GB 以上的位置放不進 32 位元,改放別的地方(zip64) */
+/** 4 GB 以上的數字放不進 32 位元,改放別的地方(zip64) */
 const TOO_FAR = 0xffffffff
 
 export interface ZipEntry {
@@ -23,8 +23,26 @@ export interface ZipEntry {
 
 const view = async (file: Blob, start: number, end: number) => new DataView(await file.slice(start, end).arrayBuffer())
 
-/** names 裡找得到的那幾個。不是 zip(或下載不完整)回 null */
-export async function zipEntries(file: Blob, names: readonly string[]): Promise<Map<string, ZipEntry> | null> {
+/**
+ * 目錄裡寫成 TOO_FAR 的,真正的數字在附加欄位(編號 1)裡照同樣的順序排。
+ * 有些程式(Java 產生的 Excel 檔)不管多小都這樣寫
+ */
+function realValues(dir: DataView, extra: number, end: number, values: number[]): number[] {
+  if (!values.includes(TOO_FAR)) return values
+  for (let at = extra; at + 4 <= end; at += 4 + dir.getUint16(at + 2, true)) {
+    if (dir.getUint16(at, true) !== 1) continue
+    let next = at + 4
+    return values.map((v) => {
+      if (v !== TOO_FAR || next + 8 > end) return v
+      next += 8
+      return Number(dir.getBigUint64(next - 8, true))
+    })
+  }
+  return values
+}
+
+/** wanted 挑的那幾個檔案。不是 zip(或下載不完整)回 null */
+export async function zipEntries(file: Blob, wanted: (name: string) => boolean): Promise<Map<string, ZipEntry> | null> {
   const tail = await view(file, Math.max(0, file.size - TAIL), file.size)
   let end = tail.byteLength - 22
   while (end >= 0 && tail.getUint32(end, true) !== END) end--
@@ -39,11 +57,10 @@ export async function zipEntries(file: Blob, names: readonly string[]): Promise<
     const next = at + 46 + nameLength + dir.getUint16(at + 30, true) + dir.getUint16(at + 32, true)
     if (next > dir.byteLength) return null
     const name = new TextDecoder().decode(new Uint8Array(dir.buffer, at + 46, nameLength))
-    if (names.includes(name)) {
-      found.set(name, {
-        method: dir.getUint16(at + 10, true), size: dir.getUint32(at + 20, true),
-        fullSize: dir.getUint32(at + 24, true), start: dir.getUint32(at + 42, true),
-      })
+    if (wanted(name)) {
+      const extra = at + 46 + nameLength
+      const [fullSize, size, from] = realValues(dir, extra, extra + dir.getUint16(at + 30, true), [24, 20, 42].map((o) => dir.getUint32(at + o, true)))
+      found.set(name, { method: dir.getUint16(at + 10, true), size, fullSize, start: from })
     }
     at = next
   }
