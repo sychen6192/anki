@@ -49,6 +49,13 @@ export default defineConfig({
           { name: '開始複習', url: '/review/all', icons: [{ src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' }] },
           { name: '統計', url: '/stats', icons: [{ src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' }] },
         ],
+        // Chrome 的安裝視窗會列出來(像商店頁);PWABuilder 打包上架也用這幾張。畫面改了重跑 scripts/screenshots.mjs
+        screenshots: [
+          { src: 'screenshots/review.png', sizes: '1080x1920', type: 'image/png', form_factor: 'narrow', label: '翻面就看到重音、意思和例句' },
+          { src: 'screenshots/home.png', sizes: '1080x1920', type: 'image/png', form_factor: 'narrow', label: '每天打開就知道今天要背幾張' },
+          { src: 'screenshots/stats.png', sizes: '1080x1920', type: 'image/png', form_factor: 'narrow', label: '記得住幾成、每天背多少，都看得到' },
+          { src: 'screenshots/wide.png', sizes: '2080x1200', type: 'image/png', form_factor: 'wide', label: '電腦上用鍵盤就能一張一張背' },
+        ],
         theme_color: '#1a66e8',
         background_color: '#f2f2f7',
         icons: [

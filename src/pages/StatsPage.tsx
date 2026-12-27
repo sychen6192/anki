@@ -178,10 +178,11 @@ export default function StatsPage() {
     [...Array<null>(heatPad).fill(null), ...heatDays]
   const weeks: (typeof cells)[] = []
   for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7))
-  // 每欄第一天所在的月份,和前一欄不同才標(第一欄一定標)
-  const monthOf = (w: (typeof cells)) => {
-    const first = w.find((d) => d !== null)
-    return first === undefined ? -1 : new Date(first.start).getMonth()
+  // 每欄第一天所在的月份,和前一欄不同才標。第一欄要是下一欄就換月了就不標,不然「8月9月」擠在一起
+  const monthOf = (w: (typeof cells)) => new Date(w.find((d) => d !== null)!.start).getMonth()
+  const monthLabel = (i: number): string => {
+    const m = monthOf(weeks[i])
+    return (i === 0 ? m === monthOf(weeks[1]) : m !== monthOf(weeks[i - 1])) ? `${m + 1}月` : ''
   }
 
   // 次數太少時的百分比跳動很大(答對 2 次就是 100%):不標偏高偏低、不給調整建議
@@ -271,10 +272,7 @@ export default function StatsPage() {
             style={{ '--weeks': weeks.length } as CSSProperties}>
             {weeks.map((w, i) => (
               <div className="heat-week" key={i}>
-                <span className="heat-month">
-                  {(i === 0 || monthOf(w) !== monthOf(weeks[i - 1])) && monthOf(w) >= 0
-                    ? `${monthOf(w) + 1}月` : ''}
-                </span>
+                <span className="heat-month">{monthLabel(i)}</span>
                 {w.map((d, j) => d === null
                   ? <span key={j} className="heat-cell pad" />
                   : (
