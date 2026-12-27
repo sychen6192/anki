@@ -35,6 +35,16 @@ export const WHOLE_NAMES = {
 /** 欄位名稱比對用:不分大小寫,空白、底線、連字號、冒號不算("Example Sentence" = "example_sentence") */
 export const normalizeHeader = (h: string): string => h.trim().toLowerCase().replace(/[\s_:：-]/g, '')
 
+const EXPORT_HEADERS = ['單字', '讀音', '意思', '重音', '例句']
+
+/**
+ * 這些字開頭的格子,試算表會當成公式(全形的在日文、中文版的 Excel 也可能算):「-さん」變成 #NAME?;
+ * 分享來的牌組要是藏了「=WEBSERVICE(…)」,匯出後用 Excel 打開就會連出去。
+ * 匯出時前面加一個「'」,試算表就只當文字;自己匯出的檔案匯入時再拿掉,來回一趟內容不變
+ */
+const FORMULA_CELL = /^'*[=+\-@\t＝＋－＠]/
+const unescapeCell = (s: string): string => (s.startsWith("'") && FORMULA_CELL.test(s) ? s.slice(1) : s)
+
 export function parseCsv(text: string): string[][] {
   // greedy:只有逗號或空白的列(Excel 常在表格下面留一堆「,,」)也不算一列,
   // 不然預覽會說「有 N 列缺少單字或意思」,讓人去找根本不存在的資料。
@@ -47,7 +57,10 @@ export function parseCsv(text: string): string[][] {
     .replace(/^ +(?=")/, '')
     .replace(/(?:\r?\n[^\S\r\n]*)+$/, '')
     .replace(/" +$/, '"')
-  return Papa.parse<string[]>(trimmed, { skipEmptyLines: 'greedy' }).data
+  const { data } = Papa.parse<string[]>(trimmed, { skipEmptyLines: 'greedy' })
+  // 別人的檔案不動:開頭的「'」可能是引號('-ing' 形)
+  const own = data.length > 0 && data[0].length === EXPORT_HEADERS.length && data[0].every((h, i) => h === EXPORT_HEADERS[i])
+  return own ? data.map((r) => r.map(unescapeCell)) : data
 }
 
 export function autoMapHeaders(headers: string[]): CsvMapping | null {
@@ -136,9 +149,9 @@ export const inAddedOrder = <T extends Pick<NoteRecord, 'updated_at'>>(notes: re
 
 export function exportCsv(notes: NoteRecord[]): string {
   const csv = Papa.unparse({
-    fields: ['單字', '讀音', '意思', '重音', '例句'],
+    fields: EXPORT_HEADERS,
     data: inAddedOrder(notes).filter((n) => !n.deleted).map((n) => [n.expression, n.reading, n.meaning, n.accent, n.example]),
-  })
+  }, { escapeFormulae: FORMULA_CELL })
   // 開頭的 BOM 讓 Excel 認得這是 UTF-8,不然中日文會變成亂碼(自己的匯入讀得懂,會自動略過)
   return '\uFEFF' + csv.replace(/\r/g, '')
 }
