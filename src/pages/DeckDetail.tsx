@@ -170,6 +170,8 @@ export default function DeckDetail() {
   const shareAttempt = useRef(0)
   // 失焦自動查重音的結果提示(查無時告訴人可以手動輸入)
   const [accentHint, setAccentHint] = useState('')
+  // 按喇叭唸不出來的原因。寫在表單裡:面板蓋住整頁,底部的提示條會被擋住
+  const [speakHint, setSpeakHint] = useState('')
   // 重音格式錯誤:寫在重音欄正下方並捲進畫面(寫在表單最下面會被鍵盤蓋住,看起來像按了沒反應)
   const [accentErr, setAccentErr] = useState('')
   const accentErrRef = useRef<HTMLParagraphElement | null>(null)
@@ -209,6 +211,7 @@ export default function DeckDetail() {
   }
   const closeNote = () => {
     lookupSeq.current++
+    setSpeakHint('')
     setEditingId(null); setForm(EMPTY); setMoveTo(null); setAddedLabel(null); setAddedAny(false); setErrMsg(null); setAccentErr(''); setRequiredErr(null); setLooking(false)
   }
 
@@ -848,9 +851,10 @@ export default function DeckDetail() {
             </label>
             {isSpeechSupported() && (
               <button type="button" className="speak-btn field-btn" aria-label="播放發音"
-                onClick={() => speak(form.reading || form.expression)}><SpeakerIcon size={20} /></button>
+                onClick={() => { setSpeakHint(''); speak(form.reading || form.expression, setSpeakHint) }}><SpeakerIcon size={20} /></button>
             )}
           </div>
+          {speakHint !== '' && <p className="field-hint accent-hint" role="alert">{speakHint}</p>}
           <label className="field"><span className="field-label">意思</span>
             <input ref={meaningField} placeholder="例如 讀書、用功" value={form.meaning} enterKeyHint="done" maxLength={MAX_FIELD_CHARS}
               aria-invalid={requiredErr === 'meaning' || undefined}

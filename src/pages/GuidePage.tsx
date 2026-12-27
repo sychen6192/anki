@@ -69,6 +69,16 @@ export default function GuidePage() {
         </p>
       </section>
 
+      <section className="guide-card card">
+        <h2>喇叭按了沒聲音</h2>
+        <p>發音用的是裝置內建的日文語音。先看音量和靜音，再看有沒有裝日文：</p>
+        <ul className="guide-list">
+          <li><b>iPhone、iPad、Mac</b>：本來就有，不用裝</li>
+          <li><b>Android</b>：在系統設定搜尋「文字轉語音」，下載日文的語音資料</li>
+          <li><b>Windows</b>：「設定」→「時間與語言」→「語音」，新增日文；或改用 Chrome、Edge，連著網路時有線上的日文語音</li>
+        </ul>
+      </section>
+
       <section className="guide-card card kbd-only">
         <h2>鍵盤快捷鍵</h2>
         <table className="kbd-table">

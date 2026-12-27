@@ -553,12 +553,18 @@ export default function Review() {
     writeAutoSpeak(next)
     showToast({ before: next ? '翻面時會自動唸讀音' : '已關閉自動唸讀音' }, false)
   }, [showToast])
+  // 按喇叭每次都說為什麼唸不出來;自動唸的只說第一次,不必每張卡都跳
+  const say = useCallback((text: string) => speak(text, (problem) => showToast({ before: problem }, false)), [showToast])
+  const toldSilent = useRef(false)
   useEffect(() => {
     // 只在翻面(或換卡)時唸;切換開關本身不觸發
-    if (showBack && current !== null && autoSpeakRef.current && isSpeechSupported()) {
-      speak(current.note.reading || current.note.expression)
-    }
-  }, [showBack, current])
+    if (!showBack || current === null || !autoSpeakRef.current) return
+    speak(current.note.reading || current.note.expression, (problem) => {
+      if (toldSilent.current) return
+      toldSilent.current = true
+      showToast({ before: problem }, false)
+    })
+  }, [showBack, current, showToast])
 
   // 完成畫面上的等待時間:平常每分鐘更新(「約 X後到期」不會越放越不準),最後 10 分鐘每秒倒數,到期後停
   useEffect(() => {
@@ -686,14 +692,14 @@ export default function Review() {
               className="speak-btn"
               aria-label="播放發音"
               tabIndex={showBack ? 0 : -1}
-              onClick={(e) => { e.stopPropagation(); speak(note.reading || note.expression) }}
+              onClick={(e) => { e.stopPropagation(); say(note.reading || note.expression) }}
             ><SpeakerIcon size={20} /></button>
           )}
         </div>
       )}
       <div className="card-divider" />
       <p className="meaning">{note.meaning}</p>
-      <ExampleBlock note={note} hidden={!showBack} />
+      <ExampleBlock note={note} hidden={!showBack} onSpeak={say} />
     </div>
   )
 

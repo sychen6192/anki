@@ -19,7 +19,7 @@ import { isTouchDevice } from '../lib/share'
 import { canReadClipboard, readClipboardText } from '../lib/clipboard'
 import { getThemePref, setThemePref, type ThemePref } from '../lib/theme'
 import { applyFsrsSettings } from '../lib/fsrs'
-import { readAutoSpeak, writeAutoSpeak } from '../lib/speak'
+import { lacksJapaneseVoice, readAutoSpeak, writeAutoSpeak } from '../lib/speak'
 import { clampRetention, getFsrsSettings, saveFsrsSettings, MAX_RETENTION_PCT, MIN_RETENTION_PCT } from '../lib/fsrsSettings'
 import { buildTrainingSet, optimizeParameters, MIN_REVIEWS_TO_OPTIMIZE, RECOMMENDED_REVIEWS } from '../lib/fsrsOptimizer'
 import { APP_VERSION, diagnostics, reportMail, SUPPORT_EMAIL } from '../lib/about'
@@ -631,7 +631,10 @@ export default function SettingsPage() {
           </span>
         </div>
         <label className="row">
-          <span className="row-main"><span className="row-title">翻面自動唸讀音</span></span>
+          <span className="row-main">
+            <span className="row-title">翻面自動唸讀音</span>
+            {autoSpeak && lacksJapaneseVoice() !== null && <span className="row-subtitle">{lacksJapaneseVoice()}</span>}
+          </span>
           <Switch label="翻面自動唸讀音" checked={autoSpeak} onChange={(v) => {
             setAutoSpeak(v)
             writeAutoSpeak(v)

@@ -89,3 +89,33 @@ test('誤刪牌組:馬上復原,或之後到設定復原', async ({ app }) => {
   await page.getByRole('link', { name: '牌組' }).click()
   await expect(deck).toBeVisible()
 })
+
+test('裝置沒有日文語音:按喇叭說原因,不是沒反應', async ({ app }) => {
+  const page = await app.open('/', (context) => context.addInitScript(() => {
+    // 只有中文語音的手機。真的唸不唸得出來要看裝置,這裡只看畫面怎麼說
+    const voice = { lang: 'zh-TW', name: '國語', localService: true, default: true, voiceURI: 'zh' }
+    speechSynthesis.getVoices = () => [voice as SpeechSynthesisVoice]
+    speechSynthesis.speak = () => {}
+  }))
+  await addTemplate(page, '家人與稱呼')
+  const why = '這台裝置沒有日文語音'
+  // 編輯面板蓋住整頁:原因要寫在面板裡
+  await page.getByRole('button', { name: /^家族/ }).click()
+  const sheet = page.getByRole('dialog', { name: '編輯卡片' })
+  await sheet.getByRole('button', { name: '播放發音' }).click()
+  await expect(sheet.getByRole('alert')).toContainText(why)
+  await sheet.getByRole('button', { name: '取消' }).click()
+
+  await page.getByRole('link', { name: '開始複習' }).click()
+  await expect(async () => {
+    await page.getByRole('button', { name: '顯示答案' }).click({ timeout: 500 })
+    await expect(page.getByRole('button', { name: /^普通/ })).toBeVisible({ timeout: 300 })
+  }).toPass()
+  await page.getByRole('button', { name: '播放例句' }).click()
+  await expect(toast(page, why)).toBeVisible()
+
+  await page.goto('/settings')
+  await expect(page.getByText(why)).toHaveCount(0)
+  await page.getByRole('switch', { name: '翻面自動唸讀音' }).check()
+  await expect(page.getByText(why)).toBeVisible()
+})
