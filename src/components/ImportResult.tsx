@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import type { ImportSummary } from '../db/importRows'
+import { annotatedText } from '../lib/accent'
 import { scrollBehavior } from '../lib/motion'
 import { CheckIcon, ChevronRightIcon } from './icons'
 
@@ -56,7 +57,7 @@ export function SummaryView({ result, reveal = true, focusLink = false }: { resu
       {summary.annotateSkipped
         ? <p className="hint">沒連上字典，重音先空著；之後在牌組頁的「⋯」→「自動標註重音」補。</p>
         : summary.annotated + summary.missed > 0 && (
-          <p className="hint">自動補上 {summary.annotated} 個字的重音{summary.missed > 0 && `（${summary.missed} 個查不到）`}</p>
+          <p className="hint">{annotatedText(summary.annotated, summary.missed)}</p>
         )}
       {summary.imported > 0 && summary.progress > 0 && <p className="hint">接上了 {summary.progress} 個字的 Anki 進度，照原本的日子複習。</p>}
       {summary.paused > 0 && <p className="hint">{summary.paused} 個字在 Anki 是暫停的，在這裡也先不學；想學的時候，牌組頁的「先不學」可以恢復。</p>}

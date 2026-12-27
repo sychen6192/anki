@@ -14,7 +14,7 @@ import {
 import { rememberShare } from '../db/myShares'
 import { exportCsv, findDuplicateNote, inAddedOrder } from '../lib/csv'
 import { download } from '../lib/download'
-import { fillMissingAccents, isValidAccent, lookupAccents, normalizeAccent } from '../lib/accent'
+import { annotatedText, fillMissingAccents, isValidAccent, lookupAccents, normalizeAccent } from '../lib/accent'
 import { PitchAccent } from '../components/PitchAccent'
 import { isSpeechSupported, speak } from '../lib/speak'
 import { ExampleField } from '../components/ExampleField'
@@ -375,7 +375,7 @@ export default function DeckDetail() {
           if (r.accent !== '') await updateNote(r.id, { accent: r.accent })
         }
       })
-      toast.show(`補上 ${filled} 個字的重音${missed > 0 ? `（${missed} 個查不到）` : ''}`)
+      toast.show(annotatedText(filled, missed))
       setErrMsg(null)
       requestSync()
     } catch (e) {

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { isValidAccent, lookupAccents, fillMissingAccents, normalizeAccent } from '../src/lib/accent'
+import { annotatedText, isValidAccent, lookupAccents, fillMissingAccents, normalizeAccent } from '../src/lib/accent'
 
 describe('normalizeAccent', () => {
   it('全形數字、頓號、全形逗號、空白都統一成半形「0,3」', () => {
@@ -88,4 +88,10 @@ describe('fillMissingAccents', () => {
     expect(res.rows).not.toBe(rows)
     expect(res.rows[0]).not.toBe(rows[0])
   })
+})
+
+it('查完之後怎麼說:一個都沒查到就不說「補上 0 個」', () => {
+  expect([annotatedText(3, 0), annotatedText(3, 2), annotatedText(0, 2)]).toEqual([
+    '自動補上 3 個字的重音', '自動補上 3 個字的重音（2 個查不到）', '字典裡查不到這 2 個字的重音',
+  ])
 })
