@@ -107,6 +107,22 @@
 /* pretty:最後一行不會只剩「說）」一兩個字 */
 .meaning { font-size: var(--fs-title2); font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; text-wrap: pretty; }
 
+/* 例句:日文那行比意思小一階,翻譯再小一階。整句用次要的灰、這個字用主要的黑加粗標出來 ——
+   主題色只給按得下去的東西(後面的發音鈕),標字用了會像連結 */
+.card-example { display: flex; flex-direction: column; gap: 2px; width: 100%; margin-top: 4px; }
+.example-ja { font-size: var(--fs-headline); color: var(--text-2); line-height: 1.6; overflow-wrap: anywhere; line-break: strict; word-break: auto-phrase; text-wrap: pretty; }
+.example-ja b { font-weight: 700; color: var(--text); }
+.example-tr { font-size: var(--fs-subhead); color: var(--text-2); line-height: 1.5; overflow-wrap: anywhere; text-wrap: pretty; }
+.example-tr + .example-ja { margin-top: 10px; }
+/* 發音鈕接在句子最後面:圖示和字一樣高,可點範圍用負的外距撐到 44px,不把那一行撐高 */
+.example-speak {
+  display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;
+  width: 44px; height: 44px; margin: -14px -12px -14px -6px; padding: 0;
+  border: none; border-radius: 50%; background: none; color: var(--accent); cursor: pointer; font-family: inherit;
+}
+.example-speak:active { opacity: .5; }
+@media (hover: hover) { .example-speak:hover { color: var(--accent-pressed); } }
+
 .review-actions {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
   padding: 12px calc(16px + var(--safe-right)) calc(12px + var(--safe-bottom)) calc(16px + var(--safe-left));

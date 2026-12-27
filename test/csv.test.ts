@@ -4,6 +4,9 @@ import {
 } from '../src/lib/csv'
 import type { NoteRecord } from '../shared/types'
 
+// 沒有例句欄的對應
+const NO_EXAMPLE = { example: null, exampleTranslation: null }
+
 const VOCAB_SAMPLE = `id,漢字,拼音,中文翻譯
 0001,たった今,たったいま,剛才
 0473,空く,すく,空、不擁擠
@@ -20,23 +23,29 @@ describe('parseCsv', () => {
 
 describe('autoMapHeaders', () => {
   it('認得 vocab.csv 表頭並忽略 id 欄', () => {
-    expect(autoMapHeaders(['id', '漢字', '拼音', '中文翻譯'])).toEqual({ expression: 1, reading: 2, meaning: 3, accent: null })
+    expect(autoMapHeaders(['id', '漢字', '拼音', '中文翻譯'])).toEqual({ expression: 1, reading: 2, meaning: 3, accent: null, ...NO_EXAMPLE })
   })
   it('認得 front/back 表頭(無讀音無重音)', () => {
-    expect(autoMapHeaders(['front', 'back'])).toEqual({ expression: 0, reading: null, meaning: 1, accent: null })
+    expect(autoMapHeaders(['front', 'back'])).toEqual({ expression: 0, reading: null, meaning: 1, accent: null, ...NO_EXAMPLE })
   })
   it('認得重音欄', () => {
-    expect(autoMapHeaders(['漢字', '讀音', '意思', '重音'])).toEqual({ expression: 0, reading: 1, meaning: 2, accent: 3 })
+    expect(autoMapHeaders(['漢字', '讀音', '意思', '重音'])).toEqual({ expression: 0, reading: 1, meaning: 2, accent: 3, ...NO_EXAMPLE })
   })
   it('認不得時回傳 null(首列是資料而非表頭)', () => {
     expect(autoMapHeaders(['0001', 'たった今', 'たったいま', '剛才'])).toBeNull()
   })
   // Anki 匯出與日文教材最常見的表頭;apkg 匯入認得,CSV 卻不認得 —— 兩邊要一致
   it('認得日文表頭 単語/読み/意味/アクセント', () => {
-    expect(autoMapHeaders(['単語', '読み', '意味', 'アクセント'])).toEqual({ expression: 0, reading: 1, meaning: 2, accent: 3 })
+    expect(autoMapHeaders(['単語', '読み', '意味', 'アクセント'])).toEqual({ expression: 0, reading: 1, meaning: 2, accent: 3, ...NO_EXAMPLE })
+  })
+  it('認得例句與例句翻譯欄;表頭裡的空白、底線不影響', () => {
+    expect(autoMapHeaders(['單字', '讀音', '意思', '例句', '例句翻譯']))
+      .toEqual({ expression: 0, reading: 1, meaning: 2, accent: null, example: 3, exampleTranslation: 4 })
+    expect(autoMapHeaders(['Word', 'Meaning', 'Example Sentence', 'sentence_translation']))
+      .toEqual({ expression: 0, reading: null, meaning: 1, accent: null, example: 2, exampleTranslation: 3 })
   })
   it('認得語彙/訳 這類 apkg 常見表頭', () => {
-    expect(autoMapHeaders(['語彙', 'よみ', '訳'])).toEqual({ expression: 0, reading: 1, meaning: 2, accent: null })
+    expect(autoMapHeaders(['語彙', 'よみ', '訳'])).toEqual({ expression: 0, reading: 1, meaning: 2, accent: null, ...NO_EXAMPLE })
   })
 })
 
@@ -47,33 +56,58 @@ describe('mapRows', () => {
       ['2', '', 'x', 'y'],
       ['3', 'z', 'w', ''],
     ]
-    expect(mapRows(rows, { expression: 1, reading: 2, meaning: 3, accent: null })).toEqual([
-      { expression: '犬', reading: 'いぬ', meaning: '狗', accent: '' },
+    expect(mapRows(rows, { expression: 1, reading: 2, meaning: 3, accent: null, ...NO_EXAMPLE })).toEqual([
+      { expression: '犬', reading: 'いぬ', meaning: '狗', accent: '', example: '' },
     ])
   })
   it('mapping.reading 為 null 時讀音為空字串', () => {
-    expect(mapRows([['a', 'b']], { expression: 0, reading: null, meaning: 1, accent: null })).toEqual([
-      { expression: 'a', reading: '', meaning: 'b', accent: '' },
+    expect(mapRows([['a', 'b']], { expression: 0, reading: null, meaning: 1, accent: null, ...NO_EXAMPLE })).toEqual([
+      { expression: 'a', reading: '', meaning: 'b', accent: '', example: '' },
     ])
   })
   it('重音欄的全形數字與頓號先統一成 0,2', () => {
-    expect(mapRows([['犬', 'いぬ', '狗', '０、２']], { expression: 0, reading: 1, meaning: 2, accent: 3 }))
-      .toEqual([{ expression: '犬', reading: 'いぬ', meaning: '狗', accent: '0,2' }])
+    expect(mapRows([['犬', 'いぬ', '狗', '０、２']], { expression: 0, reading: 1, meaning: 2, accent: 3, ...NO_EXAMPLE }))
+      .toEqual([{ expression: '犬', reading: 'いぬ', meaning: '狗', accent: '0,2', example: '' }])
   })
   it('讀取重音欄;不合法值清成空字串', () => {
     const rows = [['犬', 'いぬ', '狗', '1'], ['猫', 'ねこ', '貓', 'bad']]
-    expect(mapRows(rows, { expression: 0, reading: 1, meaning: 2, accent: 3 })).toEqual([
-      { expression: '犬', reading: 'いぬ', meaning: '狗', accent: '1' },
-      { expression: '猫', reading: 'ねこ', meaning: '貓', accent: '' },
+    expect(mapRows(rows, { expression: 0, reading: 1, meaning: 2, accent: 3, ...NO_EXAMPLE })).toEqual([
+      { expression: '犬', reading: 'いぬ', meaning: '狗', accent: '1', example: '' },
+      { expression: '猫', reading: 'ねこ', meaning: '貓', accent: '', example: '' },
     ])
+  })
+})
+
+describe('例句欄', () => {
+  const m = { expression: 0, reading: null, meaning: 1, accent: null, example: 2, exampleTranslation: 3 }
+
+  it('例句和翻譯接成一段:日文一行、翻譯一行;只有一邊或都空著也可以', () => {
+    const rows = [
+      ['犬', '狗', ' 犬が走る。 ', '狗在跑。'], ['猫', '貓', '猫がいる。', ''], ['鳥', '鳥', '', '有鳥。'], ['魚', '魚'],
+    ]
+    expect(mapRows(rows, m).map((r) => r.example)).toEqual(['犬が走る。\n狗在跑。', '猫がいる。', '有鳥。', ''])
+  })
+
+  it('一格裡面本來就有好幾行:每行修剪、空行去掉', () => {
+    expect(mapRows([['犬', '狗', '犬が走る。\r\n\r\n 狗在跑。 ', '']], m)[0].example).toBe('犬が走る。\n狗在跑。')
+  })
+
+  it('匯出再匯入,例句(含換行與逗號)原封不動', () => {
+    const note = {
+      id: '1', deck_id: 'd', expression: '犬', reading: 'いぬ', meaning: '狗', accent: '2', example: '「犬,猫」がいる。\n有狗,也有貓。',
+      reversed: 0, updated_at: 0, deleted: 0,
+    } satisfies NoteRecord
+    const rows = parseCsv(exportCsv([note]))
+    expect(mapRows(rows.slice(1), autoMapHeaders(rows[0])!))
+      .toEqual([{ expression: '犬', reading: 'いぬ', meaning: '狗', accent: '2', example: note.example }])
   })
 })
 
 describe('dedupeRows', () => {
   it('同字不同讀音不算重複(空く/すく vs 空く/あく)', () => {
     const rows = [
-      { expression: '空く', reading: 'すく', meaning: '空、不擁擠', accent: '' },
-      { expression: '空く', reading: 'あく', meaning: '空出、空著', accent: '' },
+      { expression: '空く', reading: 'すく', meaning: '空、不擁擠', accent: '', example: '' },
+      { expression: '空く', reading: 'あく', meaning: '空出、空著', accent: '', example: '' },
     ]
     const { toImport, skipped } = dedupeRows(rows, new Set())
     expect(toImport).toHaveLength(2)
@@ -81,9 +115,9 @@ describe('dedupeRows', () => {
   })
   it('檔案內重複與既有資料重複都會被跳過', () => {
     const rows = [
-      { expression: '開く', reading: 'ひらく', meaning: '打開', accent: '' },
-      { expression: '開く', reading: 'ひらく', meaning: '開辦', accent: '' },
-      { expression: '犬', reading: 'いぬ', meaning: '狗', accent: '' },
+      { expression: '開く', reading: 'ひらく', meaning: '打開', accent: '', example: '' },
+      { expression: '開く', reading: 'ひらく', meaning: '開辦', accent: '', example: '' },
+      { expression: '犬', reading: 'いぬ', meaning: '狗', accent: '', example: '' },
     ]
     const existing = new Set([noteKey('犬', 'いぬ')])
     const { toImport, skipped } = dedupeRows(rows, existing)
@@ -93,7 +127,7 @@ describe('dedupeRows', () => {
 })
 
 describe('exportCsv', () => {
-  it('輸出 單字,讀音,意思,重音 表頭並跳過墓碑', () => {
+  it('輸出 單字,讀音,意思,重音,例句 表頭並跳過墓碑', () => {
     const notes = [
       { id: '1', deck_id: 'd', expression: '犬', reading: 'いぬ', meaning: '狗', accent: '2', example: '', reversed: 0, updated_at: 0, deleted: 0 },
       { id: '2', deck_id: 'd', expression: '猫', reading: 'ねこ', meaning: '貓', accent: '', example: '', reversed: 0, updated_at: 0, deleted: 1 },
@@ -101,8 +135,8 @@ describe('exportCsv', () => {
     const csv = exportCsv(notes)
     // 開頭有 BOM(給 Excel 認 UTF-8),自己的匯入照樣讀得懂
     expect(csv.startsWith('\uFEFF')).toBe(true)
-    expect(csv.split('\n')[0]).toBe('\uFEFF單字,讀音,意思,重音')
-    expect(parseCsv(csv)[0]).toEqual(['單字', '讀音', '意思', '重音'])
+    expect(csv.split('\n')[0]).toBe('\uFEFF單字,讀音,意思,重音,例句')
+    expect(parseCsv(csv)[0]).toEqual(['單字', '讀音', '意思', '重音', '例句'])
     expect(csv).toContain('犬,いぬ,狗,2')
     expect(csv).not.toContain('猫')
   })
@@ -198,8 +232,8 @@ describe('findDuplicateNote', () => {
 
 describe('超長的欄位', () => {
   it('任何一格超過 2 萬字的列不匯入(多半是少了一個引號、後面整份被當成同一格;伺服器也存不下)', () => {
-    const rows = [['犬', 'いぬ', '狗'], ['猫', 'ねこ', '貓'.repeat(20_001)], ['鳥', 'とり', '鳥'.repeat(20_000)]]
-    const out = mapRows(rows, { expression: 0, reading: 1, meaning: 2, accent: null })
+    const rows = [['犬', 'いぬ', '狗'], ['猫', 'ねこ', '貓'.repeat(20_001)], ['鳥', 'とり', '鳥'.repeat(20_000)], ['魚', 'うお', '魚', 'あ'.repeat(20_001)]]
+    const out = mapRows(rows, { expression: 0, reading: 1, meaning: 2, accent: null, example: 3, exampleTranslation: null })
     expect(out.map((r) => r.expression)).toEqual(['犬', '鳥'])
   })
 })

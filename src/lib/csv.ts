@@ -3,8 +3,12 @@ import type { NoteRecord } from '../../shared/types'
 import { isValidAccent, normalizeAccent } from './accent'
 import { MAX_FIELD_CHARS } from '../../shared/limits'
 
-export interface CsvMapping { expression: number; reading: number | null; meaning: number; accent: number | null }
-export interface ParsedRow { expression: string; reading: string; meaning: string; accent: string }
+export interface CsvMapping {
+  expression: number; reading: number | null; meaning: number; accent: number | null
+  /** 例句,和它的翻譯(很多單字表分成兩欄):匯入時接成一段,日文一行、翻譯一行 */
+  example: number | null; exampleTranslation: number | null
+}
+export interface ParsedRow { expression: string; reading: string; meaning: string; accent: string; example: string }
 
 // CSV 與 apkg 匯入共用同一份表頭別名(apkgMap.ts 引用這裡),
 // 才不會出現「.apkg 認得 単語/意味、CSV 卻不認得」這種不一致。
@@ -12,6 +16,14 @@ export const EXPRESSION_ALIASES = ['漢字', '單字', '单字', '単語', '語�
 export const READING_ALIASES = ['拼音', '読み', 'よみ', '讀音', '读音', '振り仮名', 'ふりがな', '假名', 'reading', 'kana', 'furigana', 'pronunciation', 'hiragana']
 export const MEANING_ALIASES = ['中文翻譯', '中文翻译', '中文', '意味', '意思', '翻譯', '翻译', '訳', '背面', 'meaning', 'back', 'english', 'translation', 'definition', 'gloss']
 export const ACCENT_ALIASES = ['重音', 'アクセント', 'accent', 'pitch', 'pitchaccent']
+export const EXAMPLE_ALIASES = ['例句', '例文', '日文例句', '例句日文', 'example', 'examples', 'sentence', 'examplesentence', 'sentencejapanese', 'sentencekanji']
+export const EXAMPLE_TRANSLATION_ALIASES = [
+  '例句翻譯', '例句翻译', '例句中文', '例句意思', '中文例句', '例句中譯', '例文訳', '例文翻訳', '例文の訳', '例文の意味',
+  'exampletranslation', 'sentencetranslation', 'examplemeaning', 'sentencemeaning', 'exampleenglish', 'sentenceenglish', 'examplechinese', 'sentencechinese',
+]
+
+/** 欄位名稱比對用:不分大小寫,空白、底線、連字號不算("Example Sentence" = "example_sentence") */
+export const normalizeHeader = (h: string): string => h.trim().toLowerCase().replace(/[\s_-]/g, '')
 
 export function parseCsv(text: string): string[][] {
   // greedy:只有逗號或空白的列(Excel 常在表格下面留一堆「,,」)也不算一列,
@@ -29,15 +41,23 @@ export function parseCsv(text: string): string[][] {
 }
 
 export function autoMapHeaders(headers: string[]): CsvMapping | null {
-  const norm = headers.map((h) => h.trim().toLowerCase())
+  const norm = headers.map(normalizeHeader)
   const find = (aliases: string[]) => {
-    const i = norm.findIndex((h) => aliases.some((a) => a.toLowerCase() === h))
+    const i = norm.findIndex((h) => aliases.includes(h))
     return i === -1 ? null : i
   }
   const expression = find(EXPRESSION_ALIASES)
   const meaning = find(MEANING_ALIASES)
   if (expression === null || meaning === null) return null
-  return { expression, reading: find(READING_ALIASES), meaning, accent: find(ACCENT_ALIASES) }
+  return {
+    expression, reading: find(READING_ALIASES), meaning, accent: find(ACCENT_ALIASES),
+    example: find(EXAMPLE_ALIASES), exampleTranslation: find(EXAMPLE_TRANSLATION_ALIASES),
+  }
+}
+
+/** 例句和翻譯接成一段(日文一行、翻譯一行);每行去掉前後空白,空的就不留空行 */
+export function joinExample(...parts: string[]): string {
+  return parts.flatMap((p) => p.split(/\r?\n/)).map((l) => l.trim()).filter((l) => l !== '').join('\n')
 }
 
 export function mapRows(rows: string[][], mapping: CsvMapping): ParsedRow[] {
@@ -50,6 +70,10 @@ export function mapRows(rows: string[][], mapping: CsvMapping): ParsedRow[] {
         reading: mapping.reading === null ? '' : (r[mapping.reading] ?? '').trim(),
         meaning: (r[mapping.meaning] ?? '').trim(),
         accent: isValidAccent(accent) ? accent : '',
+        example: joinExample(
+          mapping.example === null ? '' : r[mapping.example] ?? '',
+          mapping.exampleTranslation === null ? '' : r[mapping.exampleTranslation] ?? '',
+        ),
       }
     })
     .filter(usableRow)
@@ -61,7 +85,7 @@ export function mapRows(rows: string[][], mapping: CsvMapping): ParsedRow[] {
  */
 export function usableRow(r: ParsedRow): boolean {
   return r.expression !== '' && r.meaning !== ''
-    && [r.expression, r.reading, r.meaning, r.accent].every((v) => v.length <= MAX_FIELD_CHARS)
+    && [r.expression, r.reading, r.meaning, r.accent, r.example].every((v) => v.length <= MAX_FIELD_CHARS)
 }
 
 export const noteKey = (expression: string, reading: string): string => `${expression}\u0000${reading}`
@@ -91,8 +115,8 @@ export function dedupeRows(rows: ParsedRow[], existingKeys: Set<string>): { toIm
 
 export function exportCsv(notes: NoteRecord[]): string {
   const csv = Papa.unparse({
-    fields: ['單字', '讀音', '意思', '重音'],
-    data: notes.filter((n) => !n.deleted).map((n) => [n.expression, n.reading, n.meaning, n.accent]),
+    fields: ['單字', '讀音', '意思', '重音', '例句'],
+    data: notes.filter((n) => !n.deleted).map((n) => [n.expression, n.reading, n.meaning, n.accent, n.example]),
   })
   // 開頭的 BOM 讓 Excel 認得這是 UTF-8,不然中日文會變成亂碼(自己的匯入讀得懂,會自動略過)
   return '\uFEFF' + csv.replace(/\r/g, '')

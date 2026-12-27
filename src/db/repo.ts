@@ -77,6 +77,23 @@ export async function createNotes(deckId: string, inputs: NoteInput[]): Promise<
 }
 
 /**
+ * 幫已經有的字補上例句(再匯入一次、範本後來加了例句):只補還空著的,自己寫過的不動。
+ * 幾千個字一次寫回,回傳補了幾個。updated_at 逐筆 +1ms:列表(最近改動)裡維持原本的先後。
+ */
+export async function fillExamples(examples: ReadonlyMap<string, string>): Promise<number> {
+  return db.transaction('rw', db.notes, async () => {
+    const t = now()
+    const notes = (await db.notes.bulkGet([...examples.keys()]))
+      .filter((n): n is Local<NoteRecord> => n !== undefined && !n.deleted && n.example === '')
+      .sort((a, b) => a.updated_at - b.updated_at)
+      .map((n, i) => ({ ...n, example: examples.get(n.id)!.trim(), updated_at: t + i, dirty: 1 as const }))
+      .filter((n) => n.example !== '')
+    await db.notes.bulkPut(notes)
+    return notes.length
+  })
+}
+
+/**
  * 改一個字(與它的反向卡)。字已經刪掉了(別的分頁或裝置刪的)就什麼都不寫、回傳 false ——
  * 寫進刪掉的那筆會把反向卡救回來,留下一張找不到字的卡,之後的「復原」也對不上。
  */

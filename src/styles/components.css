@@ -163,7 +163,8 @@ input, select, textarea {
   width: 100%;
   transition: box-shadow .15s ease, background-color .15s ease;
 }
-textarea { resize: vertical; line-height: 1.5; min-height: 96px; }
+/* 內容多就自己長高(支援的瀏覽器),不必在小框裡捲 */
+textarea { resize: vertical; line-height: 1.5; min-height: 96px; max-height: 320px; field-sizing: content; }
 input::placeholder, textarea::placeholder { color: var(--placeholder); }
 input:focus, select:focus, textarea:focus {
   outline: none;

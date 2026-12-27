@@ -15,6 +15,7 @@ import { download } from '../lib/download'
 import { fillMissingAccents, isValidAccent, lookupAccents, normalizeAccent } from '../lib/accent'
 import { PitchAccent } from '../components/PitchAccent'
 import { isSpeechSupported, speak } from '../lib/speak'
+import { EXAMPLE_PLACEHOLDER, exampleLines } from '../lib/example'
 import { requestSync } from '../lib/sync'
 import { createShare, isTouchDevice, ShareTooLargeError, shareUrlFor } from '../lib/share'
 import { State } from '../lib/fsrs'
@@ -37,7 +38,7 @@ import type { CardSuspended, NoteRecord } from '../../shared/types'
 import { MAX_FIELD_CHARS } from '../../shared/limits'
 import './deck.css'
 
-const EMPTY: NoteInput = { expression: '', reading: '', meaning: '', reversed: false, accent: '' }
+const EMPTY = { expression: '', reading: '', meaning: '', reversed: false, accent: '', example: '' } satisfies NoteInput
 // 一次只掛這麼多列到 DOM;捲到底再長出下一批。整副 869 筆全部掛上去時,
 // 光是清空搜尋就要重建近千個節點,在手機上看得出頓挫。
 const PAGE_SIZE = 60
@@ -49,6 +50,12 @@ const SORTS: readonly (readonly [SortKey, string])[] = [
   ['added-asc', '最早改動'],
   ['kana', '五十音'],
 ]
+/** 搜尋的字只在例句裡時,列出那一句 */
+function ExampleHit({ example, search }: { example: string; search: string }) {
+  const line = exampleLines(example).find((l) => l.text.includes(search))
+  return line === undefined ? null : <span className="row-subtitle note-example" lang={line.ja ? 'ja' : undefined}>{line.text}</span>
+}
+
 /** 批次一次改超過這麼多筆,先確認一次(「全選」會選到整副) */
 const BATCH_CONFIRM_AT = 50
 
@@ -111,7 +118,7 @@ export default function DeckDetail() {
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
   const [editingId, setEditingId] = useState<string | null>(null) // 'new' = 新增模式
-  const [form, setForm] = useState<NoteInput>(EMPTY)
+  const [form, setForm] = useState<Required<NoteInput>>(EMPTY)
   const [moveTo, setMoveTo] = useState<string | null>(null)
   const [addedLabel, setAddedLabel] = useState<string | null>(null)
   // 這次打開新增面板後加過字:標題列的鈕是「完成」不是「取消」。不跟 addedLabel 綁在一起 ——
@@ -228,7 +235,8 @@ export default function DeckDetail() {
     )
   }
 
-  const matchesSearch = (n: NoteRecord) => search === '' || [n.expression, n.reading, n.meaning].some((s) => s.includes(search))
+  const inWord = (n: NoteRecord) => [n.expression, n.reading, n.meaning].some((s) => s.includes(search))
+  const matchesSearch = (n: NoteRecord) => search === '' || inWord(n) || n.example.includes(search)
   const filtered = sorted.filter((n) =>
     matchesSearch(n) && (status === 'all' || noteStatus(cardsByNote.get(n.id)) === status))
   const shown = filtered.slice(0, visibleCount)
@@ -318,7 +326,7 @@ export default function DeckDetail() {
     // 那時就不能填進去 —— 不然下一個字會帶著上一個字的重音存檔
     const q = { expression: form.expression.trim(), reading: form.reading.trim() }
     const seq = ++lookupSeq.current
-    const stillSame = (f: NoteInput) => seq === lookupSeq.current
+    const stillSame = (f: typeof form) => seq === lookupSeq.current
       && f.expression.trim() === q.expression && f.reading.trim() === q.reading
     setLooking(true)
     try {
@@ -400,7 +408,7 @@ export default function DeckDetail() {
     setAccentHint('')
     setAccentErr('')
     setRequiredErr(null)
-    setForm({ expression: n.expression, reading: n.reading, meaning: n.meaning, reversed: n.reversed === 1, accent: n.accent ?? '' })
+    setForm({ expression: n.expression, reading: n.reading, meaning: n.meaning, reversed: n.reversed === 1, accent: n.accent, example: n.example })
   }
   const closeNote = () => {
     lookupSeq.current++
@@ -531,7 +539,7 @@ export default function DeckDetail() {
     try {
       setShareMsg(`上傳 ${notes.length} 個字…`)
       const code = await createShare(deck.name, notes.map((n) => ({
-        expression: n.expression, reading: n.reading, meaning: n.meaning, accent: n.accent ?? '',
+        expression: n.expression, reading: n.reading, meaning: n.meaning, accent: n.accent, example: n.example,
       })))
       if (!live()) return
       const url = shareUrlFor(location.origin, code)
@@ -625,10 +633,10 @@ export default function DeckDetail() {
   // 面板裡有沒存的東西:新增時任一欄有字;編輯時跟原本那筆不一樣(或選了要搬去別副)
   const editingNote = !isNew && editingId !== null ? notes.find((n) => n.id === editingId) : undefined
   const noteDirty = isNew
-    ? [form.expression, form.reading, form.meaning, form.accent].some((v) => v.trim() !== '')
+    ? [form.expression, form.reading, form.meaning, form.accent, form.example].some((v) => v.trim() !== '')
     : editingNote !== undefined && (
       form.expression !== editingNote.expression || form.reading !== editingNote.reading
-      || form.meaning !== editingNote.meaning || form.accent !== (editingNote.accent ?? '')
+      || form.meaning !== editingNote.meaning || form.accent !== editingNote.accent || form.example !== editingNote.example
       || form.reversed !== (editingNote.reversed === 1) || (moveTo !== null && moveTo !== deck.id))
   // chip 上的數字跟著搜尋走:不然搜尋時「已會 4」點下去可能是空的
   const chipCounts = { all: 0, active: 0, known: 0, paused: 0 }
@@ -774,6 +782,8 @@ export default function DeckDetail() {
                         {n.reading && n.reading !== n.expression && <span className="note-reading" lang="ja">{n.reading}</span>}
                         <span className="note-meaning">{n.meaning}</span>
                       </span>
+                      {/* 只有例句裡找到的:把那一句列出來,不然看不出為什麼會出現在結果裡 */}
+                      {search !== '' && !inWord(n) && <ExampleHit example={n.example} search={search} />}
                     </span>
                     {!selecting && <span className="row-chevron"><ChevronRightIcon /></span>}
                   </button>
@@ -876,6 +886,12 @@ export default function DeckDetail() {
           {requiredErr === 'meaning' && (
             <p ref={requiredErrRef} id="note-meaning-err" className="err field-err" role="alert">請輸入意思</p>
           )}
+          <label className="field"><span className="field-label">例句（可空）</span>
+            {/* 日文和翻譯在同一格:字形照日文(學的是日文字形) */}
+            <textarea lang="ja" rows={2} placeholder={EXAMPLE_PLACEHOLDER} value={form.example} maxLength={MAX_FIELD_CHARS}
+              aria-describedby="note-example-hint" onChange={(e) => setForm({ ...form, example: e.target.value })} />
+          </label>
+          <p className="field-hint example-hint" id="note-example-hint">日文一行，翻譯寫在下一行；複習翻面後會出現在意思下面。</p>
           <div className="field-row">
             <label className="field"><span className="field-label">重音（可空）</span>
               {/* 不用 numeric 鍵盤:iPhone 的數字鍵盤打不出「0,3」的逗號 */}

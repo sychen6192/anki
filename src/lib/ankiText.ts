@@ -25,20 +25,30 @@ function decodeEntities(s: string): string {
   })
 }
 
+const clean = (field: string, blockBreak: string): string => decodeEntities(
+  field
+    .replace(CLOZE, '$1')
+    .replace(SOUND_TAG, ' ')
+    .replace(BLOCK_TAGS, blockBreak)
+    .replace(HTML, ''),
+)
+
 /**
  * 把 Anki 的欄位 HTML 清成純文字:去標籤/註解、解 entity、拿掉 [sound:] 與 cloze 標記。
  * 最後的空白壓縮同時把 NBSP(\s 涵蓋)正規化成一般空白。
  */
 export function stripAnkiHtml(field: string): string {
-  return decodeEntities(
-    field
-      .replace(CLOZE, '$1')
-      .replace(SOUND_TAG, ' ')
-      .replace(BLOCK_TAGS, ' ')
-      .replace(HTML, ''),
-  )
-    .replace(/\s+/g, ' ')
-    .trim()
+  return clean(field, ' ').replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * 同上,但保留分行(<br>、<div> 各成一行)、去掉標在漢字後面的讀音:給例句用 ——
+ * 日文和翻譯常放在同一欄、中間一個 <br>,併成一行就分不出哪邊是翻譯。
+ */
+export function ankiLines(field: string): string {
+  return clean(field.replace(/\r?\n/g, ' '), '\n').split('\n')
+    .map((l) => splitFurigana(l.replace(/\s+/g, ' ').trim()).base)
+    .filter((l) => l !== '').join('\n')
 }
 
 /**

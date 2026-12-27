@@ -37,9 +37,15 @@ describe('normalizeSharedRows', () => {
       null, 'text', 42,
       { expression: 5, meaning: '數字單字' },
     ])).toEqual([
-      { expression: '犬', reading: 'いぬ', meaning: '狗', accent: '2' },
-      { expression: '猫', reading: '', meaning: '貓', accent: '' },
+      { expression: '犬', reading: 'いぬ', meaning: '狗', accent: '2', example: '' },
+      { expression: '猫', reading: '', meaning: '貓', accent: '', example: '' },
     ])
+  })
+
+  it('例句帶得過來;不是文字的當成沒有', () => {
+    expect(normalizeSharedRows([
+      { expression: '犬', meaning: '狗', example: ' 犬が走る。\n\n狗在跑。 ' }, { expression: '猫', meaning: '貓', example: 3 },
+    ]).map((r) => r.example)).toEqual(['犬が走る。\n狗在跑。', ''])
   })
 
   it('不是陣列回空陣列', () => {
@@ -49,7 +55,7 @@ describe('normalizeSharedRows', () => {
 })
 
 describe('createShare', () => {
-  const rows = [{ expression: '犬', reading: 'いぬ', meaning: '狗', accent: '' }]
+  const rows = [{ expression: '犬', reading: 'いぬ', meaning: '狗', accent: '', example: '犬が走る。' }]
 
   it('gzip 上傳,帶 x-body-gzip,內容解壓回原本的 JSON', async () => {
     let seen: { url: string; method?: string; headers: Record<string, string>; json: unknown } | null = null
@@ -66,6 +72,17 @@ describe('createShare', () => {
     expect(seen!.method).toBe('POST')
     expect(seen!.headers['x-body-gzip']).toBe('1')
     expect(seen!.json).toEqual({ name: '日文', rows })
+  })
+
+  it('沒有例句的字不送空的欄位(大牌組差好幾十 KB)', async () => {
+    vi.stubGlobal('CompressionStream', undefined)
+    let body = ''
+    const fetchFn = (async (_url: unknown, init?: RequestInit) => {
+      body = init!.body as string
+      return new Response(JSON.stringify({ code: 'plain234' }))
+    }) as typeof fetch
+    await createShare('日文', [{ ...rows[0], example: '' }, rows[0]], fetchFn)
+    expect(JSON.parse(body).rows).toEqual([{ expression: '犬', reading: 'いぬ', meaning: '狗', accent: '' }, rows[0]])
   })
 
   it('瀏覽器沒有 CompressionStream 時送未壓縮的 JSON,不帶 x-body-gzip', async () => {
@@ -114,7 +131,7 @@ describe('fetchShare', () => {
       return new Response(JSON.stringify({ name: '  ', rows: [{ expression: '犬 ', meaning: '狗' }, { expression: '' }] }))
     }) as typeof fetch
     expect(await fetchShare('abcd2345', fetchFn)).toEqual({
-      name: '分享的牌組', rows: [{ expression: '犬', reading: '', meaning: '狗', accent: '' }],
+      name: '分享的牌組', rows: [{ expression: '犬', reading: '', meaning: '狗', accent: '', example: '' }],
     })
   })
 

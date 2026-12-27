@@ -1,0 +1,76 @@
+import { db } from './db'
+import { liveNotesOf } from './queries'
+import { createDeck, createNotes, fillExamples } from './repo'
+import { dedupeRows, noteKey, type ParsedRow } from '../lib/csv'
+import { fillMissingAccents } from '../lib/accent'
+import type { NoteRecord } from '../../shared/types'
+
+/** 匯進哪一副:已有的 id / 「以名字找到或新建」(範本、分享) / 一定新建(CSV、Anki 選了「建立新牌組」) */
+export type ImportTarget = { id: string } | { name: string } | { newName: string }
+
+export interface ImportSummary {
+  imported: number; skipped: ParsedRow[]
+  /** 幫幾個原本就有、還沒有例句的字補上例句 */
+  examples: number
+  annotated: number; missed: number; annotateSkipped: boolean
+}
+
+const keysOf = (notes: NoteRecord[]) => new Set(notes.map((n) => noteKey(n.expression, n.reading)))
+const deckByName = (name: string) => db.decks.filter((d) => !d.deleted && d.name === name).first()
+
+/**
+ * 去重 → 自動標重音(離線或失敗照常匯入) → 寫入;CSV、apkg、範本、分享共用。
+ * 先查字典補重音(可能好幾秒),查完才碰資料庫:找/建牌組、去重、寫入全在同一個交易裡。
+ * 以前是先建好牌組再查字典 —— 那幾秒範本卡已經顯示「已經加入過了」,換頁回來再按一次,
+ * 兩次匯入都拿空的牌組去重,每個字就進來兩次。
+ */
+export async function importRows(
+  target: ImportTarget, rows: ParsedRow[], reversed: boolean, annotate: typeof fillMissingAccents = fillMissingAccents,
+): Promise<{ summary: ImportSummary; deckId: string }> {
+  // 先大略去重,只查真的要新增的字
+  const knownId = 'id' in target ? target.id : 'name' in target ? (await deckByName(target.name))?.id : undefined
+  const before = keysOf(knownId === undefined ? [] : await liveNotesOf(knownId).toArray())
+  const first = dedupeRows(rows, before)
+
+  let filled = first.toImport
+  let annotated = 0, missed = 0, annotateSkipped = false
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    annotateSkipped = true
+  } else {
+    try {
+      const res = await annotate(first.toImport)
+      filled = res.rows; annotated = res.filled; missed = res.missed
+    } catch {
+      annotateSkipped = true
+    }
+  }
+
+  let deckId = ''
+  let imported = 0, examples = 0
+  let skipped: ParsedRow[] = []
+  await db.transaction('rw', [db.decks, db.notes, db.cards], async () => {
+    if ('id' in target) {
+      // 選好之後牌組才被刪掉(別的分頁、同步拉下來的刪除):寫進去的字會跟著看不到,還以為匯入成功
+      const d = await db.decks.get(target.id)
+      if (d === undefined || d.deleted) throw new Error('這副牌組已經刪除了，請重新選擇')
+    }
+    deckId = 'id' in target ? target.id
+      : 'name' in target ? (await deckByName(target.name))?.id ?? (await createDeck(target.name)).id
+      : (await createDeck(target.newName)).id
+    // 交易裡再比一次:查字典那幾秒內,別的匯入可能已經寫進同一副
+    const existing = await liveNotesOf(deckId).toArray()
+    const result = dedupeRows(filled, keysOf(existing))
+    skipped = [...first.skipped, ...result.skipped]
+    await createNotes(deckId, result.toImport.map((r) => ({ ...r, reversed })))
+    imported = result.toImport.length
+    // 跳過的字如果還沒有例句、這份有,就補上:範本後來加了例句、單字表多了一欄例句,再匯入一次就拿得到。
+    // 其他欄位不動(意思、重音可能是自己改過的)
+    const withExample = new Map(skipped.filter((r) => r.example !== '').reverse().map((r) => [noteKey(r.expression, r.reading), r.example]))
+    if (withExample.size > 0) {
+      const blanks = existing.filter((n) => n.example === '')
+        .flatMap((n) => { const e = withExample.get(noteKey(n.expression, n.reading)); return e === undefined ? [] : [[n.id, e] as const] })
+      examples = await fillExamples(new Map(blanks))
+    }
+  })
+  return { summary: { imported, skipped, examples, annotated, missed, annotateSkipped }, deckId }
+}

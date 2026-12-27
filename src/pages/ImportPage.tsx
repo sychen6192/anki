@@ -4,17 +4,17 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { errorText } from '../lib/syncText'
 import { db } from '../db/db'
 import { sortDecks } from '../lib/deckOrder'
-import { createDeck, createNotes } from '../db/repo'
+import { importRows, type ImportSummary, type ImportTarget } from '../db/importRows'
+import { liveNotesOf } from '../db/queries'
 import { requestSync } from '../lib/sync'
 import {
-  autoMapHeaders, decodeCsvBytes, dedupeRows, encodingNote as describeEncoding, mapRows, noteKey, parseCsv,
+  autoMapHeaders, decodeCsvBytes, encodingNote as describeEncoding, mapRows, parseCsv,
   type CsvMapping, type ParsedRow,
 } from '../lib/csv'
 import { DECK_TEMPLATES, type DeckTemplate } from '../data/templates'
 import { MAX_FIELD_CHARS } from '../../shared/limits'
 import { parseApkg, type ApkgParse } from '../lib/apkg'
 import { autoMapFields, mapApkgNotes, type ApkgMapping } from '../lib/apkgMap'
-import { fillMissingAccents } from '../lib/accent'
 import {
   fetchShare, isInAppBrowser, isStandaloneApp, isTouchDevice, parseShareCode, ShareNotFoundError, storageSeparateFromApp,
   type SharedDeck,
@@ -29,16 +29,17 @@ import './import.css'
 
 type MappingField = keyof ApkgMapping
 // CSV 與 apkg 都能對應重音欄(重音一向可匯入,只是之前 CSV 的 UI 沒把它露出來)
-const FIELD_LABELS: readonly (readonly [MappingField, string])[] =
-  [['expression', '單字'], ['reading', '讀音'], ['meaning', '意思'], ['accent', '重音']]
-const OPTIONAL_FIELDS = new Set<MappingField>(['reading', 'accent'])
+const FIELD_LABELS: readonly (readonly [MappingField, string])[] = [
+  ['expression', '單字'], ['reading', '讀音'], ['meaning', '意思'], ['accent', '重音'],
+  ['example', '例句'], ['exampleTranslation', '例句翻譯'],
+]
+const OPTIONAL_FIELDS = new Set<MappingField>(['reading', 'accent', 'example', 'exampleTranslation'])
+// 一格例句超過這麼多行,多半是少了一個引號、後面幾列被併了進來
+const MAX_EXAMPLE_LINES = 8
 // 解壓 + wasm heap 的峰值約為原始 DB 的 2~3 倍,手機瀏覽器撐不住更大的檔案
 const MAX_APKG_BYTES = 60 * 1024 * 1024
 
-interface Summary {
-  imported: number; skipped: ParsedRow[]; otherSkipped: number
-  annotated: number; missed: number; annotateSkipped: boolean
-}
+interface Summary extends ImportSummary { otherSkipped: number }
 
 /** 一次匯入的結果:摘要 + 匯進哪副牌組(給「開始複習/查看牌組」的連結用) */
 interface ImportResult { summary: Summary; deckId: string }
@@ -68,6 +69,8 @@ const IMPORTING_LABEL = <span>匯入中…<span className="nowrap">（要查重�
  */
 function summaryTitle(s: Summary): { main: string; subs: string[] } {
   const nothingNew = s.imported === 0 && s.skipped.length > 0
+  // 沒有新的字、但幫原本的字補了例句(範本後來加了例句):主句講補了幾個,不是「沒有新的字」
+  if (nothingNew && s.examples > 0) return { main: `補上 ${s.examples} 個字的例句`, subs: ['，沒有新的字'] }
   const subs = [
     nothingNew ? `，${s.skipped.length} 個都已經在牌組裡了` : s.skipped.length > 0 ? `，${s.skipped.length} 個已經有了，跳過` : '',
     s.otherSkipped > 0 ? `，略過其他筆記類型的 ${s.otherSkipped} 個` : '',
@@ -99,8 +102,8 @@ function SummaryView({ result, reveal = true }: { result: ImportResult; reveal?:
   return (
     <div className="summary" ref={ref}>
       {/* 整句包在同一個 span 裡:.summary-title 是 flex,分成好幾個子元素的話「，」前面多一段間距,窄螢幕還會被換到行首 */}
-      <p className={`summary-title${summary.imported === 0 ? ' none' : ''}`}>
-        {summary.imported > 0 && <CheckIcon size={18} />}
+      <p className={`summary-title${summary.imported + summary.examples === 0 ? ' none' : ''}`}>
+        {summary.imported + summary.examples > 0 && <CheckIcon size={18} />}
         <span>{main}{subs.map((t) => <span className="summary-sub" key={t}>{t}</span>)}</span>
       </p>
       {summary.annotateSkipped
@@ -108,6 +111,7 @@ function SummaryView({ result, reveal = true }: { result: ImportResult; reveal?:
         : summary.annotated + summary.missed > 0 && (
           <p className="hint">自動補上 {summary.annotated} 個字的重音{summary.missed > 0 && `（${summary.missed} 個查不到）`}</p>
         )}
+      {summary.imported > 0 && summary.examples > 0 && <p className="hint">也幫 {summary.examples} 個原本就有的字補上例句。</p>}
       {summary.skipped.length > 0 && (
         <details className="summary-skipped">
           {/* Safari 的 summary 不一定吃 display: flex:箭頭和字包在裡面那層排 */}
@@ -240,11 +244,8 @@ export default function ImportPage() {
   const decks = useLiveQuery(async () => sortDecks(await db.decks.filter((d) => !d.deleted).toArray()), [])
   // 同名牌組在下拉選單裡分不出誰是誰,附上筆數當線索
   const noteCounts = useLiveQuery(async () => {
-    const counts = new Map<string, number>()
-    await db.notes.filter((n) => !n.deleted).each((n) => {
-      counts.set(n.deck_id, (counts.get(n.deck_id) ?? 0) + 1)
-    })
-    return counts
+    const ids = await db.decks.filter((d) => !d.deleted).primaryKeys()
+    return new Map(await Promise.all(ids.map(async (id) => [id, await liveNotesOf(id).count()] as const)))
   }, [])
   const [searchParams, setSearchParams] = useSearchParams()
   // 「牌組」右上的「+」各項直達對應的方式(?mode=templates / csv / apkg / share);沒指定就從範本開始
@@ -377,7 +378,8 @@ export default function ImportPage() {
   // 缺單字或意思的列不會匯入:預覽下方明講幾列,不要默默少掉
   const sourceCount = mode === 'csv' ? dataRows.length : (notetype?.noteCount ?? 0)
   // 有一格超過 MAX_FIELD_CHARS 字的列另外算(多半是少了一個引號,後面整段被當成同一格),不要說成「缺少單字或意思」
-  const isTooLong = (r: string[]) => mapping !== null && [mapping.expression, mapping.reading, mapping.meaning]
+  const isTooLong = (r: string[]) => mapping !== null
+    && [mapping.expression, mapping.reading, mapping.meaning, mapping.example, mapping.exampleTranslation]
     .some((i) => i !== null && (r[i] ?? '').trim().length > MAX_FIELD_CHARS)
   const tooLong = mode === 'csv' ? dataRows.filter(isTooLong).length : 0
 
@@ -385,6 +387,7 @@ export default function ImportPage() {
   const activeMapping: CsvMapping | ApkgMapping | null = mode === 'csv' ? mapping : apkgMapping
   const fieldOptions = mode === 'csv' ? (rows[0] ?? []) : mode === 'apkg' ? (notetype?.fieldNames ?? []) : []
   const labels = FIELD_LABELS
+  const hasExample = activeMapping !== null && (activeMapping.example !== null || activeMapping.exampleTranslation !== null)
   // 每一列都只有一欄(沒有逗號或 Tab):欄位對應選不出「意思」,改講清楚檔案要長什麼樣子。
   // 看每一列,不只看第一列:第一列可能是只有一格的標題,底下才是好幾欄的資料
   const oneColumn = mode === 'csv' && rows.length > 0 && rows.every((r) => r.length < 2)
@@ -403,8 +406,9 @@ export default function ImportPage() {
     tooLong > 0
       ? `有 ${tooLong} 列某一格超過 ${MAX_FIELD_CHARS.toLocaleString()} 字（多半是少了一個引號，後面整段被當成同一格），不會匯入。` : '',
     // 少了引號但還沒長到 MAX_FIELD_CHARS:後面幾列默默併成一格,字數變少卻沒有任何說明。
-    // 只提醒不擋:意思本來就可以分好幾行
-    mode === 'csv' && csvParsed.some((r) => r.expression.includes('\n') || r.reading.includes('\n') || r.meaning.includes('\n'))
+    // 只提醒不擋:意思本來就可以分好幾行。例句分行更常見,行數多到不像例句才提
+    mode === 'csv' && csvParsed.some((r) => r.expression.includes('\n') || r.reading.includes('\n') || r.meaning.includes('\n')
+      || r.example.split('\n').length > MAX_EXAMPLE_LINES)
       ? '有一格裡面有換行。如果預覽的字數比你的表少，多半是少了一個引號，後面幾列被併進同一格了。' : '',
     // 放在這裡不放標題:標題是一個區段名稱,寫成一整句會換成兩行
     mode === 'apkg' && otherNoteCount > 0 ? `另有 ${otherNoteCount} 個屬於其他筆記類型，不會匯入。` : '',
@@ -458,7 +462,7 @@ export default function ImportPage() {
       expression: 0,
       reading: first.length > 2 ? 1 : null,
       meaning: first.length > 2 ? 2 : 1,
-      accent: null,
+      accent: null, example: null, exampleTranslation: null,
     })
     setHasHeader(auto !== null)
   }
@@ -524,62 +528,11 @@ export default function ImportPage() {
     else setApkgMapping((m) => (m ? { ...m, [field]: value } : m))
   }
 
-  /** 去重 → 自動標重音(離線或失敗照常匯入) → 寫入 → 回傳摘要;CSV/apkg/範本/分享共用 */
-  /**
-   * 匯入到一副牌組。target:已有的 id / 「以名字找到或新建」(範本、分享)/ 一定新建(CSV、Anki 選了「建立新牌組」)。
-   * 先查字典補重音(可能好幾秒),查完才碰資料庫:找/建牌組、去重、寫入全在同一個交易裡。
-   * 以前是先建好牌組再查字典 —— 那幾秒範本卡已經顯示「已經加入過了」,換頁回來再按「補上新字」,
-   * 兩次匯入都拿空的牌組去重,每個字就進來兩次。
-   */
-  const importParsed = async (
-    target: { id: string } | { name: string } | { newName: string }, parsedRows: ParsedRow[], otherSkipped: number,
-  ): Promise<ImportResult> => {
-    // 先大略去重,只查真的要新增的字
-    const knownId = 'id' in target ? target.id
-      : 'name' in target ? (await db.decks.filter((d) => !d.deleted && d.name === target.name).first())?.id
-      : undefined
-    const before = knownId === undefined ? []
-      : await db.notes.where('deck_id').equals(knownId).filter((n) => !n.deleted).toArray()
-    const candidates = dedupeRows(parsedRows, new Set(before.map((n) => noteKey(n.expression, n.reading)))).toImport
-
-    let filled = candidates
-    let annotated = 0, missed = 0, annotateSkipped = false
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      annotateSkipped = true
-    } else {
-      try {
-        const res = await fillMissingAccents(candidates)
-        filled = res.rows; annotated = res.filled; missed = res.missed
-      } catch {
-        annotateSkipped = true
-      }
-    }
-
-    let targetId = ''
-    let created = 0
-    let skipped: ParsedRow[] = []
-    await db.transaction('rw', [db.decks, db.notes, db.cards], async () => {
-      if ('id' in target) {
-        // 選好之後牌組才被刪掉(別的分頁、同步拉下來的刪除):寫進去的字會跟著看不到,還以為匯入成功
-        const d = await db.decks.get(target.id)
-        if (d === undefined || d.deleted) throw new Error('這副牌組已經刪除了，請重新選擇')
-      }
-      targetId = 'id' in target ? target.id
-        : 'name' in target
-          ? (await db.decks.filter((d) => !d.deleted && d.name === target.name).first())?.id ?? (await createDeck(target.name)).id
-          : (await createDeck(target.newName)).id
-      // 交易裡再比一次:查字典那幾秒內,別的匯入可能已經寫進同一副
-      const existing = await db.notes.where('deck_id').equals(targetId).filter((n) => !n.deleted).toArray()
-      const result = dedupeRows(filled, new Set(existing.map((n) => noteKey(n.expression, n.reading))))
-      skipped = [...dedupeRows(parsedRows, new Set(before.map((n) => noteKey(n.expression, n.reading)))).skipped, ...result.skipped]
-      await createNotes(targetId, result.toImport.map((r) => ({ ...r, reversed: withReverse })))
-      created = result.toImport.length
-    })
+  /** 去重、補重音、寫入、補例句都在 importRows(CSV/apkg/範本/分享共用);這裡只管摘要與同步 */
+  const importParsed = async (target: ImportTarget, parsedRows: ParsedRow[], otherSkipped: number): Promise<ImportResult> => {
+    const { summary, deckId } = await importRows(target, parsedRows, withReverse)
     requestSync() // 匯入完成就推上雲端,不用等下次複習結束
-    return {
-      summary: { imported: created, skipped, annotated, missed, annotateSkipped, otherSkipped },
-      deckId: targetId,
-    }
+    return { summary: { ...summary, otherSkipped }, deckId }
   }
 
   /** 包住 busy 與錯誤處理;所有匯入入口共用,失敗一律把摘要清掉再顯示訊息 */
@@ -791,7 +744,7 @@ export default function ImportPage() {
                           <Link to={`/deck/${added.id}`} className="btn tinted">打開牌組</Link>
                           <button className="btn secondary" disabled={busy} aria-busy={importingTemplate === t.id} onClick={() => importTemplate(t)}>
                             {importingTemplate === t.id && <span className="spinner" aria-hidden="true" />}
-                            {importingTemplate === t.id ? '匯入中…' : '補上新字'}
+                            {importingTemplate === t.id ? '匯入中…' : '補上新字和例句'}
                           </button>
                         </div>
                       </>
@@ -825,7 +778,7 @@ export default function ImportPage() {
         {(mode === 'csv' || mode === 'apkg') && (
           <>
             {mode === 'csv' ? (
-              <p className="import-intro">一列一個字：單字、讀音、意思（重音可有可無）。第一列可以是表頭，欄位會自動對應。</p>
+              <p className="import-intro">一列一個字：單字、讀音、意思，重音和例句可有可無。第一列可以是表頭，欄位會自動對應。</p>
             ) : (
               <p className="import-intro">讀 Anki / AnkiWeb 的 .apkg。只拿文字；進度、圖片、音檔不帶，全部當新卡重排。</p>
             )}
@@ -908,15 +861,16 @@ export default function ImportPage() {
                   footer={previewNotes.length > 0 ? previewNotes.join('') : undefined}>
                   <div className="preview-scroll">
                     <table className="preview">
-                      <thead><tr><th>單字</th><th>讀音</th><th>意思</th><th>重音</th></tr></thead>
+                      <thead><tr><th>單字</th><th>讀音</th><th>意思</th><th>重音</th>{hasExample && <th>例句</th>}</tr></thead>
                       <tbody>
                         {parsed.length === 0 ? (
-                          <tr><td colSpan={4} className="preview-empty">沒有可以匯入的字，看看上面的欄位對應對不對</td></tr>
+                          <tr><td colSpan={hasExample ? 5 : 4} className="preview-empty">沒有可以匯入的字，看看上面的欄位對應對不對</td></tr>
                         ) : parsed.slice(0, 5).map((r, i) => (
                           // 每格只放前 30 個字:少了引號時一格可能吞掉上萬字,整張表會被撐到十幾萬 px 寬
                           <tr key={i}>
                             <td lang="ja">{clip(r.expression, 30)}</td><td lang="ja">{clip(r.reading, 30)}</td>
                             <td>{clip(r.meaning, 30)}</td><td>{clip(r.accent, 30)}</td>
+                            {hasExample && <td lang="ja">{clip(r.example.split('\n')[0], 30)}</td>}
                           </tr>
                         ))}
                       </tbody>

@@ -622,7 +622,7 @@ function genShareCode(): string {
   return Array.from(bytes, (b) => SHARE_ALPHABET[b % SHARE_ALPHABET.length]).join('')
 }
 
-interface ShareRow { expression: string; reading: string; meaning: string; accent: string }
+interface ShareRow { expression: string; reading: string; meaning: string; accent: string; example?: string }
 
 app.post('/api/share', limit('SHARE_CREATE_LIMITER', 60), async (c) => {
   // 大牌組的 JSON 上傳可觀(869 筆約 57KB),客戶端會 gzip(約剩 1/3)再送
@@ -645,7 +645,7 @@ app.post('/api/share', limit('SHARE_CREATE_LIMITER', 60), async (c) => {
   const rows: ShareRow[] = []
   for (const r of body.rows as Record<string, unknown>[]) {
     if (r === null || typeof r !== 'object') return c.json({ error: 'invalid row' }, 400)
-    const { expression, reading, meaning, accent } = r
+    const { expression, reading, meaning, accent, example } = r
     if (typeof expression !== 'string' || expression === '' || typeof meaning !== 'string' || meaning === '') {
       return c.json({ error: 'each row needs expression and meaning' }, 400)
     }
@@ -654,10 +654,13 @@ app.post('/api/share', limit('SHARE_CREATE_LIMITER', 60), async (c) => {
       reading: typeof reading === 'string' ? reading : '',
       meaning,
       accent: typeof accent === 'string' ? accent : '',
+      // 沒有例句就不存空的欄位
+      ...(typeof example === 'string' && example !== '' ? { example } : {}),
     })
   }
   const payload = JSON.stringify(rows)
-  // 869 個字的牌組約 57 KB:600 KB 放得下 SHARE_MAX_ROWS 個字,又不讓分享變成免費的檔案空間
+  // 869 個字的牌組約 57 KB、每個字都有例句的約兩倍:60 萬字放得下 SHARE_MAX_ROWS 個字(含一般長度的例句),
+  // 又不讓分享變成免費的檔案空間。中日文一個字佔 3 bytes,再往上就超過 D1 一列 2 MB 的上限
   if (payload.length > 600_000) return c.json({ error: 'payload too large' }, 400)
   const code = genShareCode()
   // 順手清掉半年前的舊分享,表才不會被匿名寫入無限養大

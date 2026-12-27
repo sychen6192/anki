@@ -26,6 +26,20 @@ describe('/api/share', () => {
     expect(await got.json()).toEqual({ name: '日檢單字', rows })
   })
 
+  it('例句跟著分享出去;沒有例句(或不是文字)的列不多一個空欄位', async () => {
+    const withExample = [{ ...rows[0], example: '毎日勉強します。\n每天讀書。' }, { ...rows[1], example: '' }, { ...rows[1], expression: '犬', example: 5 }]
+    const { code } = await (await create({ name: '例句', rows: withExample })).json<{ code: string }>()
+    const got = await (await app.request(`/api/share/${code}`, {}, env)).json<{ rows: unknown[] }>()
+    expect(got.rows).toEqual([withExample[0], rows[1], { ...rows[1], expression: '犬' }])
+  })
+
+  it('五千個字、每個都有例句的牌組分享得出去', async () => {
+    const big = Array.from({ length: 5000 }, (_, i) => ({
+      expression: `単語${i}`, reading: 'たんご', meaning: '單字、詞彙', accent: '0', example: '毎日新しい単語を覚えます。\n每天背新的單字。',
+    }))
+    expect((await create({ name: '大', rows: big })).status).toBe(200)
+  })
+
   it('不存在的 code 回 404', async () => {
     const got = await app.request('/api/share/nosuchcode', {}, env)
     expect(got.status).toBe(404)

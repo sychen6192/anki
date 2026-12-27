@@ -3,6 +3,8 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { PitchAccent } from '../components/PitchAccent'
 import { isSpeechSupported, readAutoSpeak, speak, writeAutoSpeak } from '../lib/speak'
+import { ExampleBlock } from '../components/ExampleBlock'
+import { EXAMPLE_PLACEHOLDER } from '../lib/example'
 import { SpeakerIcon } from '../components/SpeakerIcon'
 import {
   ArchiveIcon, CheckIcon, CloseIcon, MoreIcon, PencilIcon, SkipIcon, UndoIcon,
@@ -64,7 +66,7 @@ function sizeClass(text: string): string {
   return ' size-xs'
 }
 
-interface EditState { noteId: string; expression: string; reading: string; meaning: string; accent: string }
+interface EditState { noteId: string; expression: string; reading: string; meaning: string; accent: string; example: string }
 
 /** 評分後的提示:word 會加上「」並標成日文 */
 interface ToastParts { before?: string; word?: string; after?: string }
@@ -443,7 +445,7 @@ export default function Review() {
     if (current === null) return
     setEditErr(null)
     const n = current.note
-    setEditing({ noteId: n.id, expression: n.expression, reading: n.reading, meaning: n.meaning, accent: n.accent })
+    setEditing({ noteId: n.id, expression: n.expression, reading: n.reading, meaning: n.meaning, accent: n.accent, example: n.example })
   }, [current])
 
   const saveEdit = useCallback(async () => {
@@ -685,6 +687,7 @@ export default function Review() {
       )}
       <div className="card-divider" />
       <p className="meaning">{note.meaning}</p>
+      <ExampleBlock note={note} hidden={!showBack} />
     </div>
   )
 
@@ -781,7 +784,7 @@ export default function Review() {
 
       <Sheet open={editing !== null} onClose={() => { setEditing(null); setEditErr(null) }} title="編輯卡片" full
         dirty={editing !== null && (editing.expression !== note.expression || editing.reading !== note.reading
-          || editing.meaning !== note.meaning || editing.accent !== note.accent)}
+          || editing.meaning !== note.meaning || editing.accent !== note.accent || editing.example !== note.example)}
         end={<button className="btn plain strong" onClick={() => void saveEdit()}>儲存</button>}>
         {editing !== null && (
           <form className="form" onSubmit={(e) => { e.preventDefault(); void saveEdit() }}>
@@ -800,6 +803,10 @@ export default function Review() {
             <label className="field"><span className="field-label">意思</span>
               <input ref={editMeaningRef} value={editing.meaning} placeholder="例如 讀書、用功" maxLength={MAX_FIELD_CHARS} enterKeyHint="done"
                 onChange={(e) => setEditing({ ...editing, meaning: e.target.value })} />
+            </label>
+            <label className="field"><span className="field-label">例句（可空）</span>
+              <textarea lang="ja" rows={2} placeholder={EXAMPLE_PLACEHOLDER} value={editing.example} maxLength={MAX_FIELD_CHARS}
+                onChange={(e) => setEditing({ ...editing, example: e.target.value })} />
             </label>
             <label className="field"><span className="field-label">重音（可空）</span>
               <input value={editing.accent} placeholder="例如 0 或 0,3" autoCapitalize="off" autoCorrect="off" maxLength={MAX_FIELD_CHARS}

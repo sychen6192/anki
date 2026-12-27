@@ -1,4 +1,4 @@
-import { usableRow, type ParsedRow } from './csv'
+import { joinExample, usableRow, type ParsedRow } from './csv'
 import { isValidAccent, normalizeAccent } from './accent'
 
 /**
@@ -35,6 +35,7 @@ export function normalizeSharedRows(rows: unknown): ParsedRow[] {
     .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object')
     .map((r) => ({
       expression: str(r.expression), reading: str(r.reading), meaning: str(r.meaning), accent: accentOf(r.accent),
+      example: joinExample(str(r.example)), // 舊版分享的牌組沒有這欄
     }))
     .filter(usableRow)
 }
@@ -46,7 +47,8 @@ export class ShareTooLargeError extends Error {}
 export async function createShare(
   name: string, rows: ParsedRow[], fetchFn: typeof fetch = fetch,
 ): Promise<string> {
-  const json = JSON.stringify({ name, rows })
+  // 沒有例句的字不帶空的欄位:幾千個字的牌組差好幾十 KB
+  const json = JSON.stringify({ name, rows: rows.map(({ example, ...r }) => (example === '' ? r : { ...r, example })) })
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   let body: BodyInit = json
   if (typeof CompressionStream === 'function') {
