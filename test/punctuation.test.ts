@@ -18,6 +18,9 @@ const BAD = new RegExp(`[${CJK}][,;:?!(]|[,;?!)][${CJK}]|\\([${CJK}]`)
 // 或中文才算;自閉合標籤只算後面緊接標籤或中文的 —— 程式碼裡 `icon: <Icon />,` 那種逗號不算。同一行也要有中文
 const BAD_AFTER_TAG = new RegExp(`</\\w+>[,;:?!](?=\\s*$|<|[${CJK}])|/>[,;:?!](?=<|[${CJK}])`)
 const HAS_CJK = new RegExp(`[${CJK}]`)
+// JSX 裡的中文斷成兩行:換行在畫面上會變成一個空格(「…註冊帳號。 上傳哪些…」)
+const ENDS_IN_CJK = new RegExp(`[${CJK}，。、；：！？」）]$`)
+const STARTS_WITH_CJK = new RegExp(`^[${CJK}「（]`)
 // 數量單位只用「字/張/次」:「3 筆」「{n} 筆」是資料庫用語,介面上不用
 const BAD_UNIT = /(\d|\})\s*筆/
 
@@ -35,6 +38,17 @@ describe('介面文字的標點', () => {
         if (BAD.test(line) || (HAS_CJK.test(line) && BAD_AFTER_TAG.test(line))) {
           offenders.push(`${f}:${i + 1}  ${line.trim().slice(0, 100)}`)
         }
+      })
+    }
+    expect(offenders).toEqual([])
+  })
+
+  it('JSX 的中文不從中間斷成兩行:畫面上會多一個空格', () => {
+    const offenders: string[] = []
+    for (const f of files.filter((name) => name.endsWith('.tsx'))) {
+      const lines = stripComments(readFileSync(f, 'utf8')).split('\n').map((line) => line.trim())
+      lines.forEach((line, i) => {
+        if (ENDS_IN_CJK.test(line) && STARTS_WITH_CJK.test(lines[i + 1] ?? '')) offenders.push(`${f}:${i + 1}  ${line.slice(-40)}`)
       })
     }
     expect(offenders).toEqual([])
