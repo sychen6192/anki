@@ -249,6 +249,16 @@ describe('限流', { timeout: 20_000 }, () => {
     expect((await summary(K)).status).toBe(200)
   })
 
+  it('刪除雲端資料和查空間算同一份:不能拿亂填的金鑰一直刪,把「刪除過的金鑰」那張表養大', async () => {
+    const ip = '203.0.113.9'
+    const key = (i: number) => `aaaa-bbbb-${String(i).padStart(4, 'c').replace(/[01]/g, 'd')}`
+    await freshWindow(60)
+    for (let i = 0; i < 20; i++) expect((await req('/api/sync', key(i), { method: 'DELETE' }, ip)).status).toBe(200)
+    const limited = await req('/api/sync', key(20), { method: 'DELETE' }, ip)
+    expect(limited.status).toBe(429)
+    expect(limited.headers.get('retry-after')).toBe('60')
+  })
+
   it('同一段 IPv6 /64 共用額度', async () => {
     await freshWindow(60)
     for (let i = 0; i < 20; i++) {

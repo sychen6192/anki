@@ -62,7 +62,7 @@ export default function PrivacyPage() {
         <p>
           伺服器和資料庫由 Cloudflare 代管，資料可能存放在你所在的國家以外（<ExternalLink href="https://www.cloudflare.com/privacypolicy/">Cloudflare 的隱私權政策</ExternalLink>）。
         </p>
-        <p>和一般網站一樣，連線時伺服器會收到 IP 位址、時間和瀏覽器種類。IP 位址用來限制短時間內的請求次數、擋掉濫用，不會拿來辨認你是誰。這些紀錄幾天後就會自動刪除。</p>
+        <p>和一般網站一樣，連線時伺服器會收到 IP 位址、時間和瀏覽器種類。IP 位址用來限制短時間內的請求次數和一天能上傳的量、擋掉濫用，不會拿來辨認你是誰。這些紀錄幾天後就會自動刪除。</p>
       </section>
 
       <section className="guide-card card">

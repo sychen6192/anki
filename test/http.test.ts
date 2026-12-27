@@ -37,6 +37,15 @@ describe('fetchWithRetry(伺服器限流 429)', () => {
     }
   })
 
+  it('叫這台等好幾個小時(今天的上傳額度用完了):不等,直接交給呼叫端', async () => {
+    const { fetchFn, calls } = respond([429, 200], '36000')
+    const waits: number[] = []
+    const res = await fetchWithRetry(fetchFn, '/x', undefined, async (ms) => { waits.push(ms) })
+    expect(res.status).toBe(429)
+    expect(calls).toHaveLength(1)
+    expect(waits).toEqual([])
+  })
+
   it('其他狀態(含 5xx)不重送', async () => {
     const { fetchFn, calls } = respond([503])
     expect((await fetchWithRetry(fetchFn, '/x', undefined, async () => {})).status).toBe(503)

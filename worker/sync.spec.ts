@@ -135,6 +135,48 @@ describe('/api/sync', () => {
     expect(new Set(out.notes.map((n: { id: string }) => n.id)).size).toBe(60)
   })
 
+  it('分好幾批寫:每一列的 server_seq 都不同、照推的順序一個一個變大,計數器停在最後一號', async () => {
+    const seqs = async () => (await env.DB.prepare('SELECT id, server_seq AS seq FROM decks ORDER BY server_seq').all<{ id: string; seq: number }>()).results
+    const ids = Array.from({ length: 250 }, (_, i) => `d${i}`)
+    await push({ ...empty, decks: ids.map((id) => deck({ id })) })
+    expect(await seqs()).toEqual(ids.map((id, i) => ({ id, seq: i + 1 })))
+    // 沒寫進去的(比較舊)也佔一號,寫進去的排到最後面
+    await push({ ...empty, decks: [deck({ id: 'd3', updated_at: 2000 }), deck({ id: 'd4', updated_at: 1 }), deck({ id: 'd5', updated_at: 2000 })] })
+    expect((await seqs()).slice(-2)).toEqual([{ id: 'd3', seq: 251 }, { id: 'd5', seq: 253 }])
+    expect((await pull(0)).seq).toBe(253)
+  })
+
+  it('寫入照列數收費(索引也算):複習一張 = 卡片改一次、紀錄加一筆,不超過 6 列', async () => {
+    let written = 0
+    const DB = {
+      prepare: env.DB.prepare.bind(env.DB),
+      batch: async (statements: D1PreparedStatement[]) => {
+        const out = await env.DB.batch(statements)
+        for (const r of out) written += r.meta.rows_written ?? 0
+        return out
+      },
+    }
+    const send = async (body: object) => {
+      written = 0
+      const res = await app.request('/api/sync', {
+        method: 'POST', body: JSON.stringify({ ...empty, ...body }), headers: { 'content-type': 'application/json', 'x-sync-space': SPACE },
+      }, { ...env, DB } as unknown as typeof env)
+      expect(res.status).toBe(200)
+      return written
+    }
+    const ids = Array.from({ length: 50 }, (_, i) => i)
+    const card = (i: number, t: number) => ({
+      id: `c${i}`, note_id: `n${i}`, deck_id: 'd1', direction: 'forward', due: t, stability: 1, difficulty: 5, elapsed_days: 0, scheduled_days: 1,
+      learning_steps: 0, reps: t, lapses: 0, state: 2, last_review: t, suspended: 0, updated_at: t, deleted: 0,
+    })
+    const log = (i: number) => ({
+      id: `l${i}`, card_id: `c${i}`, rating: 3, state: 2, due: 1, stability: 1, difficulty: 5, elapsed_days: 0, last_elapsed_days: 0,
+      scheduled_days: 0, reviewed_at: 2,
+    })
+    expect(await send({ cards: ids.map((i) => card(i, 1)) }) / ids.length).toBeLessThanOrEqual(3.1)
+    expect(await send({ cards: ids.map((i) => card(i, 2)), review_logs: ids.map(log) }) / ids.length).toBeLessThanOrEqual(6.1)
+  })
+
   it('字搬到別副、舊牌組刪掉,一次推很多列:別台在寫到一半時來拉,不會看到牌組刪了、字還在裡面', async () => {
     const note = (i: number, over: object = {}) => ({
       id: `n${i}`, deck_id: 'old', expression: `字${i}`, reading: '', meaning: '意思', accent: '', example: '',

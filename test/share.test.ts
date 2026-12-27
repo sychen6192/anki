@@ -112,6 +112,7 @@ describe('createShare', () => {
     await expect(createShare('A', rows, reply(400, 'payload too large'))).rejects.toThrow('太大')
     await expect(createShare('A', rows, reply(400, 'rows must be 1..5000'))).rejects.toThrow('太大')
     await expect(createShare('A', rows, reply(429, 'too many requests'))).rejects.toThrow('太頻繁')
+    await expect(createShare('A', rows, reply(429, 'daily limit'))).rejects.toThrow('明天再試')
     await expect(createShare('A', rows, reply(400, 'name is required'))).rejects.toThrow('代碼 400')
   })
 

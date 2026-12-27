@@ -6,6 +6,7 @@ import type {
 import { isStandardSyncKey } from '../shared/syncKey'
 import { MAX_FIELD_CHARS, SHARE_DAYS } from '../shared/limits'
 import { derivedId } from '../shared/derivedId'
+import { secondsToNextDay, spendUpload } from './budget'
 import { cleanup } from './cleanup'
 import { parseReminder, pushPublicKey, removeReminder, saveReminder, sendReminders } from './reminders'
 
@@ -50,7 +51,11 @@ app.use('/api/*', async (c, next) => {
   c.header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'")
 })
 
-app.get('/api/health', (c) => c.json({ ok: true }))
+// 監看服務用這個看網站還活著嗎:順便問資料庫一句,資料庫連不上時回 500,不是一切正常
+app.get('/api/health', async (c) => {
+  await c.env.DB.prepare("SELECT value FROM meta WHERE key = 'seq'").first()
+  return c.json({ ok: true })
+})
 
 // ---------- 限流 ----------
 // API 不用登入,誰都能打:沒有限流的話,一支腳本就能猜金鑰、把 D1 灌爆(帳單)、拿分享當免費的檔案空間。
@@ -75,16 +80,22 @@ export function rateLimitKey(ip: string): string {
 }
 
 /**
- * 這個請求超過額度了嗎。沒有綁定、拿不到來源 IP(worker 測試)或來源是本機時不限:
+ * 這個請求算在哪個來源的額度裡。拿不到來源 IP(worker 測試)或來源是本機時回 null,不限:
  * 線上一定有 cf-connecting-ip,也不會是 127.0.0.1;wrangler dev 會模擬限流器、把所有本機請求都算成 127.0.0.1,
- * 不跳過的話,本機測試一分鐘輸入金鑰超過 20 次就被擋。限流器自己出錯也放行:它壞掉不該連同步一起擋掉。
+ * 不跳過的話,本機測試一分鐘輸入金鑰超過 20 次就被擋。
  */
+function sourceOf(c: AppContext): string | null {
+  const ip = c.req.header('cf-connecting-ip')
+  return ip === undefined || ip === '' || ip === '127.0.0.1' || ip === '::1' ? null : rateLimitKey(ip)
+}
+
+/** 這個請求超過額度了嗎。限流器自己出錯就放行:它壞掉不該連同步一起擋掉 */
 async function overLimit(c: AppContext, name: LimiterName): Promise<boolean> {
   const limiter = c.env[name]
-  const ip = c.req.header('cf-connecting-ip')
-  if (limiter === undefined || ip === undefined || ip === '' || ip === '127.0.0.1' || ip === '::1') return false
+  const who = sourceOf(c)
+  if (limiter === undefined || who === null) return false
   try {
-    return !(await limiter.limit({ key: rateLimitKey(ip) })).success
+    return !(await limiter.limit({ key: who })).success
   } catch (err) {
     console.error(JSON.stringify({ level: 'error', path: c.req.path, message: `rate limiter: ${String(err)}` }))
     return false
@@ -100,6 +111,25 @@ const limit = (name: LimiterName, retryAfterSec: number): MiddlewareHandler<{ Bi
   await next()
 }
 
+/**
+ * 會寫進資料庫的內容先扣每天的上傳額度(見 worker/budget.ts),用完回 429 的 Response,還有回 null。
+ * 只管上傳:額度用完的人照樣拉得到資料、刪得掉雲端的東西。記不了的話放行,同限流器
+ */
+async function overDailyUpload(c: AppContext, bytes: number, rows: number): Promise<Response | null> {
+  const who = sourceOf(c)
+  if (who === null) return null
+  try {
+    if (await spendUpload(c.env.DB, who, bytes, rows)) return null
+  } catch (err) {
+    console.error(JSON.stringify({ level: 'error', path: c.req.path, message: `upload budget: ${String(err)}` }))
+    return null
+  }
+  // 有人在灌資料的話,在 Cloudflare 的紀錄裡看得到是哪個 IP
+  console.warn(JSON.stringify({ level: 'warn', path: c.req.path, message: 'daily upload limit', who }))
+  c.header('Retry-After', String(secondsToNextDay()))
+  return c.json({ error: 'daily limit' }, 429)
+}
+
 const TABLE_COLS = {
   decks: ['id', 'name', 'new_per_day', 'updated_at', 'deleted', 'namespace'],
   notes: ['id', 'deck_id', 'expression', 'reading', 'meaning', 'accent', 'example', 'reversed', 'updated_at', 'deleted',
@@ -113,7 +143,7 @@ const TABLE_COLS = {
 } as const
 
 // 後來才加的欄位:舊 client 推上來的列沒有。新的一列補預設值(這幾欄都是 NOT NULL);
-// 已經有的那一列則留著原本的值不動(見 buildRowStatements)—— 手機還沒更新的人改了一個字,
+// 已經有的那一列則留著原本的值不動(見 writeRow)—— 手機還沒更新的人改了一個字,
 // 不該把電腦上寫好的例句洗掉、把標成「已經會了」的卡放回佇列。
 // 其餘欄位缺值仍走 null(例如 cards.last_review 本來就可 null)。
 const COL_DEFAULTS: Partial<Record<TableName, Record<string, unknown>>> = {
@@ -123,29 +153,18 @@ const COL_DEFAULTS: Partial<Record<TableName, Record<string, unknown>>> = {
 
 type TableName = keyof typeof TABLE_COLS
 
-// server_seq is no longer bound as a JS-computed value: it's taken inline via a
-// subquery on meta so that "bump seq" + "write row" become two statements in the
-// SAME db.batch() call — D1 executes a batch as one atomic transaction, running
-// statements in order, so the write's subquery sees exactly the value its own
-// preceding bump produced (same per-row semantics as the old sequential
-// nextSeq()-then-INSERT, just packed into one API call instead of two).
-const SEQ_EXPR = "(SELECT value FROM meta WHERE key = 'seq')"
-const BUMP_SEQ_SQL = "UPDATE meta SET value = value + 1 WHERE key = 'seq'"
+// 每一列的 server_seq 都不同、一直變大,拉資料的游標靠它。一批(db.batch() = 一個交易,照順序跑)先把計數器
+// 往前推「這批有幾列」,再一列一列寫,各自往回數:計數器只更新一次,不是每列一次 —— D1 的寫入照列數收費。
+// 比較舊而沒寫進去的列也佔一號,留下空號沒關係:游標只要求變大,不要求連續。
+const BUMP_SEQ_SQL = "UPDATE meta SET value = value + ? WHERE key = 'seq'"
+const SEQ_EXPR = "(SELECT value FROM meta WHERE key = 'seq') - ?"
 
-// Two statements per row: [0] bumps the shared seq counter, [1] does the actual
-// write. Bumping unconditionally (even for rows the LWW/idempotency check below
-// will end up ignoring) leaves a harmless gap in server_seq — pull's cursor
-// semantics only rely on server_seq being monotonically increasing, not
-// contiguous, so gaps are safe.
-//
+/** 寫一列。back:這一列後面同一批還有幾列(號碼從計數器往回數) */
 // 注意:namespace 不在 upsert 的 conflict target —— conflict 仍以 id(全表唯一 PK)為準。
 // 同一個 id 已經在別的空間時,push 先查出來、不寫、回報給客戶端換新 id(見 findTaken);
 // upsert 的 WHERE 再擋一次,就算查完到寫入之間有別的空間寫進同一個 id,也不會把那一列搬走。
 // 這是刻意的輕量設計(非安全邊界);見 spec 2026-07-16-sync-namespace-design.md「安全」。
-function buildRowStatements(
-  db: D1Database, table: TableName, row: Record<string, unknown>,
-): [D1PreparedStatement, D1PreparedStatement] {
-  const bump = db.prepare(BUMP_SEQ_SQL)
+function writeRow(db: D1Database, table: TableName, row: Record<string, unknown>, back: number): D1PreparedStatement {
   const cols = TABLE_COLS[table]
   const allCols = [...cols, 'server_seq']
   const colPlaceholders = cols.map(() => '?').join(', ')
@@ -158,10 +177,9 @@ function buildRowStatements(
 
   if (table === 'review_logs') {
     // review_logs are immutable events keyed by id: atomic no-op on duplicate id.
-    const write = db.prepare(
+    return db.prepare(
       `INSERT OR IGNORE INTO review_logs (${allCols.join(', ')}) VALUES (${colPlaceholders}, ${SEQ_EXPR})`,
-    ).bind(...values)
-    return [bump, write]
+    ).bind(...values, back)
   }
 
   // Atomic LWW upsert: a single statement replaces the previous SELECT-then-INSERT
@@ -175,25 +193,16 @@ function buildRowStatements(
   // 推上來的列沒有的欄位(舊 client 不認得的)不更新:留著空間裡原本的值
   const updateSet = cols.filter((c) => row[c] !== undefined || COL_DEFAULTS[table]?.[c] === undefined)
     .map((c) => `${c} = excluded.${c}`).concat('server_seq = excluded.server_seq').join(', ')
-  const write = db.prepare(`
+  return db.prepare(`
     INSERT INTO ${table} (${allCols.join(', ')}) VALUES (${colPlaceholders}, ${SEQ_EXPR})
     ON CONFLICT(id) DO UPDATE SET ${updateSet}
     WHERE excluded.updated_at > ${table}.updated_at AND ${table}.namespace = excluded.namespace
-  `).bind(...values)
-  return [bump, write]
+  `).bind(...values, back)
 }
 
-// D1 batch() = 1 API call (subrequest) regardless of how many statements it holds,
-// which is exactly what lets a big push stay under Cloudflare's per-invocation
-// subrequest limit. Still chunk at 100 statements (50 rows) per batch call to stay
-// well under D1's bound-param/statement-count limits per call.
+// 一次 db.batch() 最多幾句(推送是幾列)。一批只算一次對 D1 的請求 —— Worker 一次執行能發的有限;
+// 又不能太長,一批是一個交易,寫的時候別人都在等
 const STATEMENTS_PER_BATCH = 100
-
-// Each row contributes exactly 2 statements (bump + write, see buildRowStatements)
-// and callers rely on chunk boundaries never splitting a row's pair across two
-// db.batch() calls. That only holds if STATEMENTS_PER_BATCH is even — enforce it
-// once at module load instead of re-deriving/trusting it at every call site.
-if (STATEMENTS_PER_BATCH % 2 !== 0) throw new Error('STATEMENTS_PER_BATCH must be even')
 
 // 一個欄位最長 MAX_FIELD_CHARS 字(shared/limits.ts):不讓一個請求塞進幾 MB(灌爆 D1)。
 // 超過的那一列跳過(回報給客戶端,客戶端留著 dirty),同一次推送的其他列照常存,不會整台卡住
@@ -341,8 +350,9 @@ async function checkSpace(c: AppContext): Promise<string | Response> {
  * 刪除雲端資料:空間裡五張表的列全部刪掉,並記下這組金鑰已經刪除(之後同步一律 410,見 checkSpace)。
  * 同一個 batch = 同一個交易,不會刪到一半。重送(例如回應在路上掉了)照樣回成功。
  * 一鍵分享的牌組不在空間裡(誰拿到連結誰就能匯入),不受影響,180 天後自動清掉。
+ * 次數照查空間的算(比推、拉緊):刪除過的金鑰一直留著,不能讓人拿亂填的金鑰把那張表養大
  */
-app.delete('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
+app.delete('/api/sync', limit('SUMMARY_LIMITER', 60), async (c) => {
   const space = c.req.header('x-sync-space') ?? ''
   if (space === '') return c.json({ error: 'missing space' }, 400)
   const legacyLimited = await overLegacyLimit(c, space)
@@ -366,11 +376,14 @@ app.post('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
   const raw = await c.req.text()
   // 沒帶 Content-Length(分塊傳送)的也要擋:讀完再量一次
   if (raw.length > MAX_PUSH_BYTES) return c.json({ error: 'payload too large' }, 413)
+  const bytes = Math.max(raw.length, Number(c.req.header('content-length')) || 0)
   let body: SyncPush | null = null
   try { body = JSON.parse(raw) as SyncPush } catch { body = null }
   if (body === null || typeof body !== 'object') return c.json({ error: 'invalid body' }, 400)
   const rowCount = SPACE_TABLES.reduce((n, t) => n + (Array.isArray(body[t]) ? (body[t] as unknown[]).length : 0), 0)
   if (rowCount > MAX_PUSH_ROWS) return c.json({ error: 'too many rows' }, 413)
+  const limited = rowCount > 0 ? await overDailyUpload(c, bytes, rowCount) : null
+  if (limited) return limited
   const db = c.env.DB
   // 跳過的列會回報給客戶端,客戶端據此保留 dirty(資料沒被丟掉,只是沒存進去)
   const skipped: string[] = []
@@ -420,10 +433,10 @@ app.post('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
   }
   const stored = await findIds(db, space, check, '=')
   const conflictSets = emptyIdSets()
-  const statements: D1PreparedStatement[] = []
+  const writes: typeof rowsToWrite = []
   // 刪掉的牌組最後才寫:底下分好幾批寫進去,別台剛好在中間來拉的話,會看到牌組刪了、字還沒搬到別副,
   // 整理時就把那些字一起刪掉(客戶端分好幾次推的時候也把它放最後,見 src/lib/sync.ts 的 tagRows)
-  const deadDecks: D1PreparedStatement[] = []
+  const deadDecks: typeof rowsToWrite = []
   for (const { t, r } of rowsToWrite) {
     if (t !== 'settings') {
       const id = r.id as string
@@ -448,18 +461,22 @@ app.post('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
         continue
       }
     }
-    (t === 'decks' && r.deleted ? deadDecks : statements).push(...buildRowStatements(db, t, r))
+    (t === 'decks' && r.deleted ? deadDecks : writes).push({ t, r })
   }
-  statements.push(...deadDecks)
+  writes.push(...deadDecks)
   const conflicts: Partial<Record<ConflictTable, string[]>> = {}
   for (const t of CONFLICT_TABLES) if (conflictSets[t].size > 0) conflicts[t] = [...conflictSets[t]]
-  for (let i = 0; i < statements.length; i += STATEMENTS_PER_BATCH) {
-    await db.batch(statements.slice(i, i + STATEMENTS_PER_BATCH))
+  for (let i = 0; i < writes.length; i += STATEMENTS_PER_BATCH) {
+    const rows = writes.slice(i, i + STATEMENTS_PER_BATCH)
+    await db.batch([
+      db.prepare(BUMP_SEQ_SQL).bind(rows.length),
+      ...rows.map(({ t, r }, k) => writeRow(db, t, r, rows.length - 1 - k)),
+    ])
   }
   // 開頭檢查過之後、寫進去之前,剛好有人刪了這個空間(例如另一台按了刪除,這台在背景補推):這批寫進了刪掉的空間。
   // D1 的寫入一個一個排隊:刪除要嘛在這次查詢之前就生效(這裡查得到、自己清掉),要嘛在最後一批寫入之後
   // (刪除自己會清掉),兩種都不會留下東西 —— 不能指望這台還有下一個請求來清(切到背景的補推就只有這一次)
-  if (statements.length > 0 && await isDeleted(db, space)) {
+  if (writes.length > 0 && await isDeleted(db, space)) {
     await db.batch(purgeSpace(db, space))
     return c.json({ error: 'space deleted' }, 410)
   }
@@ -684,6 +701,8 @@ app.post('/api/share', limit('SHARE_CREATE_LIMITER', 60), async (c) => {
   // 869 個字的牌組約 57 KB、每個字都有例句的約兩倍:60 萬字放得下 SHARE_MAX_ROWS 個字(含一般長度的例句),
   // 又不讓分享變成免費的檔案空間。中日文一個字佔 3 bytes,再往上就超過 D1 一列 2 MB 的上限
   if (payload.length > 600_000) return c.json({ error: 'payload too large' }, 400)
+  const limited = await overDailyUpload(c, new TextEncoder().encode(payload).length, 1)
+  if (limited) return limited
   const code = genShareCode()
   // 收回用的憑證:只有建立的那台拿得到(拿到連結的人不能替他收回),這裡只存雜湊
   const token = toHex(crypto.getRandomValues(new Uint8Array(16)))

@@ -24,6 +24,7 @@ export function humanizeSyncError(error: string): string {
     const code = Number(status[1])
     // 舊版自訂的金鑰(雲端還沒有資料的那種)不能再開新空間
     if (error.includes('(invalid space)')) return '這組金鑰是舊版自訂的格式，不能再用來同步；到「設定 → 同步金鑰」換一組新的。資料都還在這台'
+    if (error.includes('(daily limit)')) return '今天從這個網路上傳的資料到上限了，明天會自動再試；資料都還在這台'
     if (code === 429) return '同步得太頻繁，伺服器請這台等一下，稍後會自動再試；資料都還在這台'
     if (code >= 500) return '伺服器暫時有問題，稍後會自動再試；資料都還在這台'
     if (code === 401 || code === 403) return `伺服器拒絕同步（代碼 ${code}），請檢查同步設定；資料都還在這台`

@@ -48,6 +48,7 @@ describe('金鑰、刪除與限流的訊息', () => {
   it('舊版自訂金鑰開不了空間、被限流:講人話,並說資料還在', () => {
     expect(humanizeSyncError('push failed: 400 (invalid space)')).toMatch(/舊版自訂.*換一組新的.*資料都還在這台/)
     expect(humanizeSyncError('pull failed: 429 (too many requests)')).toMatch(/太頻繁.*資料都還在這台/)
+    expect(humanizeSyncError('push failed: 429 (daily limit)')).toMatch(/今天.*到上限.*明天會自動再試.*資料都還在這台/)
     expect(humanizeSyncError('push failed: 400 (missing space)')).toContain('代碼 400')
   })
 

@@ -3,6 +3,8 @@ const MAX_RETRIES = 3
 /** Retry-After 沒給或亂給時等多久;給了也不等超過上限(畫面上的「同步中…」不能一直掛著) */
 const DEFAULT_WAIT_SEC = 10
 const MAX_WAIT_SEC = 30
+/** 叫這台等這麼久的是一天的上傳額度用完了(見 worker/budget.ts),等幾十秒沒有用,直接回報 */
+const LONG_WAIT_SEC = 600
 
 /**
  * 伺服器依 IP 限流(見 worker/index.ts 的 limit),超過回 429 + Retry-After。
@@ -17,6 +19,7 @@ export async function fetchWithRetry(
     const res = await fetchFn(input, init)
     if (res.status !== 429 || attempt >= MAX_RETRIES) return res
     const asked = Number(res.headers.get('retry-after'))
+    if (asked > LONG_WAIT_SEC) return res
     const wait = Number.isFinite(asked) && asked > 0 ? Math.min(asked, MAX_WAIT_SEC) : DEFAULT_WAIT_SEC
     await sleep(wait * 1000)
   }

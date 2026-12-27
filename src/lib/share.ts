@@ -59,9 +59,10 @@ export async function createShare(
     headers['x-body-gzip'] = '1'
   }
   const res = await fetchFn('/api/share', { method: 'POST', headers, body })
-  if (res.status === 429) throw new Error('分享得太頻繁了，等一分鐘再試')
-  if (res.status === 400) {
+  if (res.status === 429 || res.status === 400) {
     const reason = await res.json().then((d: { error?: unknown }) => d?.error, () => undefined)
+    if (reason === 'daily limit') throw new Error('今天從這個網路上傳的資料到上限了，明天再試')
+    if (res.status === 429) throw new Error('分享得太頻繁了，等一分鐘再試')
     if (reason === 'payload too large' || reason === 'rows must be 1..5000') throw new ShareTooLargeError('這副牌組太大了，沒辦法分享；分成幾副再分享')
   }
   // 不秀「HTTP 502」:看不懂,也不知道該不該再按一次(同 syncText 的寫法)
