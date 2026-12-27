@@ -329,6 +329,9 @@ input.switch:disabled { opacity: var(--disabled-opacity); cursor: default; }
 .notice.error { background: var(--danger-tint); }
 .notice.error .link { color: var(--danger); }
 .notice + .notice { margin-top: 10px; }
+/* 公告在首頁最上面,下面接著今天的卡片;分好幾行寫的照樣分行 */
+.site-notice { margin-bottom: 14px; }
+.site-notice > .notice-text { white-space: pre-line; }
 
 /* ---------- 卡片(白底圓角區塊) ---------- */
 .card {

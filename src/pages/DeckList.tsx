@@ -12,6 +12,7 @@ import { isStandaloneApp, isTouchDevice, storageSeparateFromApp } from '../lib/s
 import { dropDeletedLastSpace, requestSync, syncNow } from '../lib/sync'
 import { errorText, humanizeSyncError, syncMessage } from '../lib/syncText'
 import { readLocal, writeLocal } from '../lib/localStore'
+import { NOTICE } from '../lib/about'
 import { showBadge } from '../lib/badge'
 import { useInstall } from '../lib/install'
 import { REMINDER_PROBLEM_TEXT, reminderOn, reminderSupport, reminderTime, turnOnReminder } from '../lib/reminder'
@@ -26,6 +27,8 @@ import {
 } from '../components/icons'
 import './home.css'
 
+// 看過的公告:記內容,不是記「看過了」,換了一則就會再出現
+const NOTICE_SEEN = 'notice-seen'
 const KEY_HINT_DISMISSED = 'key-hint-dismissed'
 const INSTALL_HINT_DISMISSED = 'install-hint-dismissed'
 const REMINDER_HINT_DISMISSED = 'reminder-hint-dismissed'
@@ -140,6 +143,7 @@ export default function DeckList() {
   const [keyHintDismissed, setKeyHintDismissed] = useState(
     () => readLocal(KEY_HINT_DISMISSED) === '1',
   )
+  const [noticeSeen, setNoticeSeen] = useState(() => readLocal(NOTICE_SEEN))
   const [installHintDismissed, setInstallHintDismissed] = useState(() => readLocal(INSTALL_HINT_DISMISSED) === '1')
   const [reminderHintDismissed, setReminderHintDismissed] = useState(() => readLocal(REMINDER_HINT_DISMISSED) === '1' || reminderOn())
   const install = useInstall()
@@ -222,6 +226,15 @@ export default function DeckList() {
           <button className="icon-btn" aria-label="新增牌組或匯入" aria-haspopup="dialog" onClick={() => setMenuOpen(true)}><PlusIcon /></button>
         </>
       } />
+
+      {NOTICE !== '' && noticeSeen !== NOTICE && (
+        <div className="notice site-notice">
+          <span className="notice-text">{NOTICE}</span>
+          <span className="notice-actions">
+            <button className="link" onClick={() => { writeLocal(NOTICE_SEEN, NOTICE); setNoticeSeen(NOTICE) }}>知道了</button>
+          </span>
+        </div>
+      )}
 
       {newKey !== null && <KeyCreated keyValue={newKey} onDone={() => setNewKey(null)} />}
 

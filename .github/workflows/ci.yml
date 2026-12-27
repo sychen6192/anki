@@ -93,6 +93,8 @@ jobs:
           # 隱私權政策、回報問題、檢舉用的聯絡方式(repository variables,不是 secret);沒設就不顯示,見 README「版本與聯絡方式」
           VITE_SUPPORT_EMAIL: ${{ vars.SUPPORT_EMAIL }}
           VITE_OPERATOR_NAME: ${{ vars.OPERATOR_NAME }}
+          # 首頁最上面的公告,平常不設
+          VITE_NOTICE: ${{ vars.NOTICE }}
           # 使用者裝置上的錯誤只有「哪個檔案:哪一行」,靠對照表找回原始碼(scripts/trace.mjs)。public/.assetsignore 不讓它傳上網站
           SOURCEMAPS: '1'
         run: |

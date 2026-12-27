@@ -9,6 +9,8 @@ export const APP_VERSION = import.meta.env.VITE_APP_VERSION ?? ''
 /** 客服信箱與經營者名稱:部署的人自己設(見 README「版本與聯絡方式」)。沒設就不顯示,不放假的聯絡方式 */
 export const SUPPORT_EMAIL = (import.meta.env.VITE_SUPPORT_EMAIL ?? '').trim()
 export const OPERATOR_NAME = (import.meta.env.VITE_OPERATOR_NAME ?? '').trim()
+/** 給所有人看的公告(維護、條款改動、停止服務),出現在首頁最上面。同樣是部署的人設的,沒設就沒有 */
+export const NOTICE = (import.meta.env.VITE_NOTICE ?? '').trim()
 
 export function mailto(to: string, subject: string, body: string): string {
   // 信件的換行是 CRLF,有的郵件程式只認這個

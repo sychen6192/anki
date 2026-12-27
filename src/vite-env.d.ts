@@ -5,4 +5,5 @@ interface ImportMetaEnv {
   readonly VITE_APP_VERSION?: string
   readonly VITE_SUPPORT_EMAIL?: string
   readonly VITE_OPERATOR_NAME?: string
+  readonly VITE_NOTICE?: string
 }
