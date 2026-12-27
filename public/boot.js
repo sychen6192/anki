@@ -1,8 +1,10 @@
 // 主程式(src/main.tsx)之前先跑的一小段。放成檔案而不寫在 index.html 裡:public/_headers 的 CSP 不准頁面裡的 inline script。
 // 只用很舊的語法(var、function):瀏覽器太舊、看不懂主程式的時候,就靠這裡把話說出來
 
-// 先套好深淺色(規則同 src/lib/theme.ts):深色模式冷啟動不會先閃一下淺色
+// 先套好文字大小(同 src/lib/textSize.ts)和深淺色(同 src/lib/theme.ts):冷啟動不會先閃一下別的樣子
 try {
+  var text = localStorage.getItem('text-size')
+  if (text === 'large' || text === 'xlarge') document.documentElement.dataset.text = text
   var pref = localStorage.getItem('theme')
   var dark = pref === 'dark' || (pref !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
   document.documentElement.dataset.theme = dark ? 'dark' : 'light'

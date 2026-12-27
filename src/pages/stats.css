@@ -38,7 +38,7 @@
 /* safe center:放不下時從左邊開始排,最舊那幾週才捲得到,不會被裁掉(一打開由 StatsPage 捲到最右邊的這週) */
 .heatmap { display: flex; gap: 3px; justify-content: safe center; padding: 2px 0; overflow-x: auto; }
 .heat-week { display: flex; flex-direction: column; gap: 3px; }
-.heat-month { height: 13px; width: 13px; font-size: var(--fs-caption2); line-height: 1.2; color: var(--text-2); white-space: nowrap; overflow: visible; }
+.heat-month { height: calc(1.2em - .2px); width: 13px; font-size: var(--fs-caption2); line-height: 1.2; color: var(--text-2); white-space: nowrap; overflow: visible; }
 .heat-cell { width: 13px; height: 13px; border-radius: 3.5px; background: var(--fill); }
 .heat-cell.pad { visibility: hidden; }
 .heat-legend { display: flex; align-items: center; justify-content: flex-end; gap: 4px; font-size: var(--fs-caption); color: var(--text-2); }

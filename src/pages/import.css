@@ -30,7 +30,8 @@
 .template-meaning { flex: 0 1 auto; max-width: 50%; text-align: right; text-wrap: balance; }
 
 /* 檔案 */
-.file-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
+/* 檔名排不下就換到下一行,不要截到只剩兩個字 */
+.file-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; }
 .file-pick .btn { pointer-events: none; }
 /* 滑鼠和手指碰到的是蓋在上面的透明 input,不是按鈕:.btn 自己的 :hover / :active 永遠不會成立,改看外框 */
 @media (hover: hover) { .file-pick:hover .btn.tinted { background: var(--accent-tint-pressed); } }

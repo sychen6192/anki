@@ -4,7 +4,8 @@
 .app.no-tabbar .page:has(.review-screen), .app.no-tabbar .page:has(.review-done) { padding-bottom: 0; }
 
 .review-screen {
-  --actions-h: 84px;
+  /* 底下那排按鈕佔的高度(含上下留白):字放大時按鈕會長高,跟著算 */
+  --actions-h: max(84px, calc(36px + 2.9rem));
   display: flex; flex-direction: column;
   min-height: 100dvh;
   /* 頂列是 fixed,不佔位置:上面讓出它的高度 */
@@ -141,9 +142,13 @@
 .show-answer .kbd-hint { font-size: var(--fs-footnote); font-weight: 500; }
 
 .ratings { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
-/* 新手提示:評分鍵上方一行;位置正反面都先留好,翻面時卡片不會縮 */
-.rating-hint { text-align: center; font-size: var(--fs-footnote); color: var(--text-2); margin-bottom: 8px; }
-.review-screen.with-hint { padding-bottom: calc(var(--actions-h) + var(--safe-bottom) + 36px); }
+/* 新手提示:評分鍵上方一行;位置正反面都先留好,翻面時卡片不會縮。
+   一定只有一行(22 個字剛好排滿):字放大時最多放到排得下,換成兩行會蓋到例句 */
+.rating-hint {
+  text-align: center; font-size: min(var(--fs-footnote), calc((100vw - 32px) / 22)); color: var(--text-2);
+  margin-bottom: 8px;
+}
+.review-screen.with-hint { padding-bottom: calc(var(--actions-h) + var(--safe-bottom) + 8px + 1.75rem); }
 .rating {
   position: relative;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
@@ -162,8 +167,8 @@
 
 /* 評分後的回饋(可復原):浮在評分鍵上方,絕不蓋住按鈕。
    要比 components.css 的 .app.no-tabbar .toast(0,3,0)重,所以選擇器寫長一點 */
-.app.no-tabbar .review-screen .review-toast { bottom: calc(var(--safe-bottom) + 96px); }
-.app.no-tabbar .review-screen.with-hint .review-toast { bottom: calc(var(--safe-bottom) + 124px); }
+.app.no-tabbar .review-screen .review-toast { bottom: calc(var(--safe-bottom) + var(--actions-h) + 12px); }
+.app.no-tabbar .review-screen.with-hint .review-toast { bottom: calc(var(--safe-bottom) + var(--actions-h) + 12px + 1.75rem); }
 
 /* ---------- 完成畫面 ---------- */
 .review-done {
@@ -206,7 +211,7 @@
    評分鍵照樣固定在底部、一定看得到,卡片變矮、留白收緊,新手提示先不出現 */
 @media (orientation: landscape) and (max-height: 500px) {
   .review-screen, .review-screen.with-hint {
-    min-height: 100dvh; padding-bottom: calc(68px + var(--safe-bottom));
+    min-height: 100dvh; padding-bottom: calc(max(68px, 20px + 2.9rem) + var(--safe-bottom));
   }
   .review-bar { padding-top: calc(4px + var(--safe-top)); }
   .flashcard { flex: 1; min-height: 0; margin-top: 4px; padding: 18px 22px 14px; }

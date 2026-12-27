@@ -110,6 +110,11 @@ export default function GuidePage() {
         </ul>
       </section>
 
+      <section className="guide-card card">
+        <h2>字太小</h2>
+        <p>到「設定」的「外觀」，把文字大小改成「大」或「特大」。每台裝置分開設定。</p>
+      </section>
+
       <section className="guide-card card kbd-only">
         <h2>鍵盤快捷鍵</h2>
         <table className="kbd-table">

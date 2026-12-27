@@ -243,6 +243,8 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .segmented button:disabled { cursor: default; }
 .segmented button:disabled:not([aria-checked="true"]) { opacity: var(--disabled-opacity); }
 @media (max-width: 340px) { .segmented button { font-size: var(--fs-footnote); padding: 0 4px; } }
+/* 字放大之後四個字的那一格放不下:改成照字數分寬度 */
+html[data-text] .segmented button { flex: 1 1 auto; }
 .row .segmented { flex: 1; }
 /* 前面有標題的:只佔右邊,寬的畫面不會拉得太長 */
 .row-title + .segmented { max-width: 240px; margin-left: auto; }
@@ -316,11 +318,11 @@ input.switch:disabled { opacity: var(--disabled-opacity); cursor: default; }
    上下各收半個差,連結的字就對齊第一行的中間,不往下掉 5px;整條照樣 flex-start,說明換成好幾行時
    動作還是靠著第一行。兩個數字要一起改 */
 .notice .notice-actions {
-  display: flex; gap: 4px; align-items: center; margin-left: auto;
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; align-items: center; margin-left: auto;
   margin-block: calc((1.5em - 32px) / 2);
 }
 /* 淡色底上的連結用深一階的 --accent-text,疊在灰底上才有 4.5:1 */
-.notice .link { min-height: 32px; font-weight: 600; color: var(--accent-text); }
+.notice .link { min-height: 32px; white-space: nowrap; font-weight: 600; color: var(--accent-text); }
 /* 淺色:滑過去時再疊一層淡主色只剩 4.4:1,改成提亮(6:1,和提示條還分得出來);
    深色提亮會看不出來,本來就有 6.4:1,不改 */
 @media (hover: hover) {

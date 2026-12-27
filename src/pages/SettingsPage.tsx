@@ -18,6 +18,7 @@ import { cloudDeleteText, errorText, humanizeSyncError, spaceProblemText, syncMe
 import { isTouchDevice } from '../lib/share'
 import { canReadClipboard, readClipboardText } from '../lib/clipboard'
 import { getThemePref, setThemePref, type ThemePref } from '../lib/theme'
+import { getTextSize, saveTextSize, type TextSize } from '../lib/textSize'
 import { applyFsrsSettings } from '../lib/fsrs'
 import { lacksJapaneseVoice, readAutoSpeak, writeAutoSpeak } from '../lib/speak'
 import { readShowRuby, writeShowRuby } from '../lib/example'
@@ -43,6 +44,7 @@ import {
 import './settings.css'
 
 const THEME_OPTIONS = [['system', '跟隨系統'], ['light', '淺色'], ['dark', '深色']] as const
+const TEXT_SIZES = [['normal', '標準'], ['large', '大'], ['xlarge', '特大']] as const
 
 function formatWhen(ts: number): string {
   const d = new Date(ts)
@@ -101,6 +103,7 @@ export default function SettingsPage() {
   const [autoSpeak, setAutoSpeak] = useState(readAutoSpeak)
   const [showRuby, setShowRuby] = useState(readShowRuby)
   const [theme, setTheme] = useState<ThemePref>(() => getThemePref())
+  const [textSize, setTextSize] = useState<TextSize>(() => getTextSize())
   const fsrs = useLiveQuery(() => getFsrsSettings(), [])
   const logCount = useLiveQuery(() => db.review_logs.count(), [])
   const [fsrsMsg, setFsrsMsg] = useState<Status>(NO_STATUS)
@@ -692,6 +695,11 @@ export default function SettingsPage() {
         <div className="row">
           <Segmented label="外觀" value={theme} options={THEME_OPTIONS}
             onChange={(p) => { setThemePref(p); setTheme(p) }} />
+        </div>
+        <div className="row">
+          <span className="row-title">文字大小</span>
+          <Segmented label="文字大小" value={textSize} options={TEXT_SIZES}
+            onChange={(size) => { saveTextSize(size); setTextSize(size) }} />
         </div>
       </ListSection>
 

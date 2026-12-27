@@ -10,6 +10,10 @@ a, button, .btn, .row, input, select, textarea, label, summary, .flashcard {
 /* 導覽用的連結長按不跳 iOS 的連結預覽,比較像 App */
 .tabbar a, a.btn, a.row, .deck-link, .nav-bar a { -webkit-touch-callout: none; }
 
+/* 設定的「文字大小」(src/lib/textSize.ts):只放大字,間距和圖示不動。寫 % 不寫 px,才會疊在瀏覽器自己的預設字級上面 */
+html[data-text="large"] { font-size: 115%; }
+html[data-text="xlarge"] { font-size: 130%; }
+
 /* scrollbar-color 會繼承:sheet、表格、條款全文這些內層捲動區一起換成淡淡的灰,不是預設的白色軌道 */
 html { -webkit-text-size-adjust: 100%; scrollbar-color: color-mix(in srgb, var(--text) 28%, transparent) transparent; }
 

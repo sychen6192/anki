@@ -59,19 +59,20 @@
   --rate-easy-tint: #e7ecf7;
   --rate-easy-fg: #3a5cab;
 
-  /* 字級:只用這幾級,頁面 CSS 一律寫 var(--fs-*),不寫原始 px */
-  --fs-caption2: 11px;   /* 分頁列文字、圖表軸 */
-  --fs-caption: 12px;    /* 標籤、小計 */
-  --fs-footnote: 13px;   /* 分組標題與底下說明、提示 */
-  --fs-small: 14px;      /* 小按鈕、chip、分段控制 */
-  --fs-subhead: 15px;    /* 次要一行(副標、讀音、意思) */
-  --fs-body: 16px;       /* 內文、列標題、輸入框(小於 16px iPhone 會放大整頁) */
-  --fs-headline: 17px;   /* 強調的列標題、名稱、按鈕 */
-  --fs-title3: 20px;     /* 區塊標題 */
-  --fs-title2: 22px;     /* 卡片上的主資訊 */
-  --fs-title1: 28px;     /* 大數字、完成畫面 */
-  --fs-large: 34px;      /* 頁面大標(寬螢幕)、首頁的今日張數 */
-  --fs-display: 48px;    /* 複習卡上的單字 */
+  /* 字級:只用這幾級,頁面 CSS 一律寫 var(--fs-*),不寫原始 px。
+     用 rem 不用 px:瀏覽器把預設字級調大的人,和設定裡的「文字大小」(base.css 的 html[data-text]),才會一起放大 */
+  --fs-caption2: 0.6875rem;   /* 11px。分頁列文字、圖表軸 */
+  --fs-caption: 0.75rem;      /* 12px。標籤、小計 */
+  --fs-footnote: 0.8125rem;   /* 13px。分組標題與底下說明、提示 */
+  --fs-small: 0.875rem;       /* 14px。小按鈕、chip、分段控制 */
+  --fs-subhead: 0.9375rem;    /* 15px。次要一行(副標、讀音、意思) */
+  --fs-body: 1rem;            /* 16px。內文、列標題、輸入框(小於 16px iPhone 會放大整頁) */
+  --fs-headline: 1.0625rem;   /* 17px。強調的列標題、名稱、按鈕 */
+  --fs-title3: 1.25rem;       /* 20px。區塊標題 */
+  --fs-title2: 1.375rem;      /* 22px。卡片上的主資訊 */
+  --fs-title1: 1.75rem;       /* 28px。大數字、完成畫面 */
+  --fs-large: 2.125rem;       /* 34px。頁面大標(寬螢幕)、首頁的今日張數 */
+  --fs-display: 3rem;         /* 48px。複習卡上的單字 */
 
   --radius-sm: 8px;
   --radius-control: 10px;       /* 輸入框、搜尋框、分段控制、步進器、寬螢幕分頁列的膠囊 */

@@ -4,6 +4,9 @@
 .deck-actions { display: flex; gap: 10px; margin-top: 16px; }
 .deck-review-btn { flex: 2; }
 .deck-add-btn { flex: 1; width: auto; }
+/* 字放大之後兩顆排不下就分成兩排,不要把「新增」擠成兩行 */
+html[data-text] .deck-actions { flex-wrap: wrap; }
+html[data-text] .deck-actions > .btn { flex: 1 1 auto; width: auto; white-space: nowrap; }
 .deck-review-btn[aria-disabled="true"] { color: var(--success); opacity: 1; cursor: default; }
 
 .deck-progress { margin-top: 14px; align-items: center; }

@@ -61,3 +61,53 @@ for (const colorScheme of ['light', 'dark'] as const) {
     })
   })
 }
+
+test.describe('最窄的手機', () => {
+  test.use({ viewport: { width: 320, height: 640 } })
+
+  test('文字放到特大:重新打開還是特大,最窄的手機上也不用橫著捲、沒有字被切掉', async ({ app }) => {
+    const page = await app.open('/settings')
+    const titleSize = () => page.getByRole('heading', { level: 1 }).first().evaluate((el) => parseFloat(getComputedStyle(el).fontSize))
+    const normal = await titleSize()
+    await page.getByRole('radio', { name: '特大' }).click()
+    // 等一格畫面:「減少動態效果」時樣式的變化也是過場(0.01 毫秒),當下讀到的還是舊的
+    await expect.poll(titleSize).toBeCloseTo(normal * 1.3, 1)
+
+    /** 按鈕、連結、標題裡放不下的字(變成「…」或跑到框外)、超出畫面右邊的東西 */
+    const cut = () => page.evaluate(() => {
+      const found = document.documentElement.scrollWidth > innerWidth ? ['整頁要橫著捲'] : []
+      for (const el of document.querySelectorAll('main button, main button > span, main a, main h1, main h2, main label, nav a, .rating-hint')) {
+        const box = el.getBoundingClientRect()
+        if (box.width === 0 || getComputedStyle(el).display === 'inline' || el.closest('.visually-hidden')) continue
+        const right = el.closest('.chips, .preview-scroll') ? Infinity : innerWidth
+        // 只有圖示的按鈕,點得到的範圍(::after)比看得到的大,不算
+        if ((el.textContent && el.scrollWidth > el.clientWidth + 1) || box.right > right + 1) found.push(`${location.pathname}${location.search}「${el.textContent}」`)
+      }
+      return found
+    })
+    for (const path of ['/', '/search', '/stats', '/settings', '/guide', '/import?mode=templates', '/import?mode=csv', '/import?mode=share', '/privacy']) {
+      await page.goto(path)
+      await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible()
+      expect(await titleSize()).toBeGreaterThan(normal)
+      expect(await cut()).toEqual([])
+    }
+    await addTemplate(page, '家人與稱呼')
+    expect(await cut()).toEqual([])
+    await page.getByRole('link', { name: '開始複習' }).click()
+    // 第一張翻面:評分鍵上方那行說明只能有一行,換成兩行會蓋到例句
+    await expect(async () => {
+      await page.getByRole('button', { name: '顯示答案' }).click({ timeout: 500 })
+      await expect(page.getByRole('button', { name: /^普通/ })).toBeVisible({ timeout: 300 })
+    }).toPass()
+    expect(await cut()).toEqual([])
+    const hint = page.locator('.rating-hint')
+    const { height, line } = await hint.evaluate((el) => ({ height: el.clientHeight, line: parseFloat(getComputedStyle(el).fontSize) }))
+    expect(height).toBeLessThan(line * 2)
+    // 答案比畫面長的時候捲到底,最後一行不會被按鈕蓋住
+    await page.setViewportSize({ width: 320, height: 480 })
+    await page.locator('.scroller').evaluate((el) => { el.scrollTop = el.scrollHeight })
+    const answer = (await page.locator('.flashcard .card-answer').boundingBox())!
+    const actions = (await page.locator('.review-actions').boundingBox())!
+    expect(answer.y + answer.height).toBeLessThanOrEqual(actions.y + 1)
+  })
+})
