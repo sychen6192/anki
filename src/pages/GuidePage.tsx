@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { PageHeader } from '../components/PageHeader'
-import { MoreIcon, PlayIcon, PlusIcon, UndoIcon } from '../components/icons'
+import { MoreIcon, PlayIcon, PlusIcon, SearchIcon, UndoIcon } from '../components/icons'
 import { SpeakerIcon } from '../components/SpeakerIcon'
 import { LEECH_LAPSES } from '../db/queries'
 import { useInstall } from '../lib/install'
@@ -52,6 +52,11 @@ export default function GuidePage() {
           <li><b>跳過</b>：只是這次先不看，等一下還會出現</li>
         </ul>
         <p className="hint">牌組頁按右上的 <InlineIcon label="更多動作"><MoreIcon size={14} /></InlineIcon> →「選取多個字」，可以一次處理很多字，也能恢復。</p>
+      </section>
+
+      <section className="guide-card card">
+        <h2>找一個字</h2>
+        <p>「牌組」右上的 <InlineIcon label="搜尋所有牌組"><SearchIcon size={14} /></InlineIcon> 會在所有牌組裡找，單字、讀音、意思和例句都算，打平假名也找得到片假名的字。沒加過的字，在那裡就能直接新增。</p>
       </section>
 
       <section className="guide-card card">

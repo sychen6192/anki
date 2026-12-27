@@ -22,6 +22,7 @@ import Review from './pages/Review'
 // 免得每天開 app 都得先下載一份用不到的東西。
 const loadDeckDetail = () => import('./pages/DeckDetail')
 const loadImportPage = () => import('./pages/ImportPage')
+const loadSearchPage = () => import('./pages/SearchPage')
 const loadStatsPage = () => import('./pages/StatsPage')
 const loadSettingsPage = () => import('./pages/SettingsPage')
 const loadGuidePage = () => import('./pages/GuidePage')
@@ -31,6 +32,7 @@ const loadTermsPage = () => import('./pages/TermsPage')
 
 const DeckDetail = lazyRoute(loadDeckDetail)
 const ImportPage = lazyRoute(loadImportPage)
+const SearchPage = lazyRoute(loadSearchPage)
 const StatsPage = lazyRoute(loadStatsPage)
 const SettingsPage = lazyRoute(loadSettingsPage)
 const GuidePage = lazyRoute(loadGuidePage)
@@ -43,7 +45,7 @@ const TermsPage = lazyRoute(loadTermsPage)
 const TABS: Tab[] = [
   {
     to: '/', label: '牌組', icon: <DecksIcon />,
-    match: (p) => p === '/' || p.startsWith('/deck/') || p.startsWith('/import'),
+    match: (p) => p === '/' || ['/deck/', '/import', '/search'].some((r) => p.startsWith(r)),
   },
   { to: '/stats', label: '統計', icon: <ChartIcon />, match: (p) => p.startsWith('/stats'), prefetch: loadStatsPage },
   {
@@ -164,6 +166,7 @@ function Shell() {
                 <Route path="/deck/:deckId" element={<DeckDetail />} />
                 <Route path="/review/:deckId" element={<Review />} />
                 <Route path="/import" element={<ImportPage />} />
+                <Route path="/search" element={<SearchPage />} />
                 <Route path="/stats" element={<StatsPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="/guide" element={<GuidePage />} />
@@ -189,7 +192,7 @@ export default function App() {
     // 有東西了才請瀏覽器留著(只是路過看看的人不必);第一次建好牌組的人,下次打開或開始複習時再請(Review.tsx)
     void db.decks.count().then((n) => { if (n > 0) void keepStorage() }, () => {})
     // 開場閒下來後先把其他頁面抓回來,點分頁就不用等網路
-    prefetchRoutes([loadDeckDetail, loadImportPage, loadStatsPage, loadSettingsPage, loadGuidePage])
+    prefetchRoutes([loadDeckDetail, loadImportPage, loadSearchPage, loadStatsPage, loadSettingsPage, loadGuidePage])
   }, [])
   return (
     <BrowserRouter>

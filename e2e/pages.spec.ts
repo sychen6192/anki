@@ -17,7 +17,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     test('還沒有資料時的每一頁', async ({ app }) => {
       const page = await app.open()
       for (const [path, heading] of [
-        ['/', '牌組'], ['/stats', '統計'], ['/settings', '設定'], ['/guide', '使用說明'], ['/import?mode=templates', '從範本加入'],
+        ['/', '牌組'], ['/search', '搜尋'], ['/stats', '統計'], ['/settings', '設定'], ['/guide', '使用說明'], ['/import?mode=templates', '從範本加入'],
         ['/import?mode=csv', '匯入 CSV'], ['/import?mode=apkg', '匯入 Anki 牌組'], ['/import?mode=share', '貼上分享連結'],
         ['/privacy', '隱私權政策'], ['/terms', '使用條款'], ['/licenses', '授權與資料來源'], ['/nope', '找不到這個頁面'],
       ]) {
@@ -27,7 +27,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       }
     })
 
-    test('有資料時:首頁、牌組、編輯、複習、統計', async ({ app }) => {
+    test('有資料時:首頁、牌組、編輯、複習、搜尋、統計', async ({ app }) => {
       const page = await app.open()
       await addTemplate(page, '家人與稱呼')
       await checkA11y(page)
@@ -46,6 +46,14 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await page.getByRole('button', { name: '結束複習' }).click()
       await page.goto('/')
       await expect(page.getByText('我的牌組')).toBeVisible()
+      await checkA11y(page)
+      await page.getByRole('link', { name: '搜尋所有牌組' }).click()
+      await checkA11y(page)
+      await page.getByRole('searchbox', { name: '搜尋所有牌組' }).fill('家')
+      await expect(page.getByRole('link', { name: /^家族/ })).toBeVisible()
+      await checkA11y(page)
+      await page.getByRole('searchbox', { name: '搜尋所有牌組' }).fill('沒有這個字')
+      await expect(page.getByRole('button', { name: '新增這個字' })).toBeVisible()
       await checkA11y(page)
       await page.goto('/stats')
       await expect(page.getByRole('heading', { name: '每天複習量' })).toBeVisible()

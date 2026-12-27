@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { errorText } from '../lib/syncText'
 import { db } from '../db/db'
@@ -17,7 +17,9 @@ import { download } from '../lib/download'
 import { fillMissingAccents, isValidAccent, lookupAccents, normalizeAccent } from '../lib/accent'
 import { PitchAccent } from '../components/PitchAccent'
 import { isSpeechSupported, speak } from '../lib/speak'
-import { EXAMPLE_PLACEHOLDER, exampleLines } from '../lib/example'
+import { EXAMPLE_PLACEHOLDER } from '../lib/example'
+import { groupByNote, noteStatus, type NoteStatus } from '../lib/noteStatus'
+import { foldText, matches, searchEntry } from '../lib/search'
 import { requestSync } from '../lib/sync'
 import { createShare, isTouchDevice, ShareTooLargeError, shareUrlFor } from '../lib/share'
 import { State } from '../lib/fsrs'
@@ -25,17 +27,19 @@ import { deckQueue, LEARN_AHEAD_MS, startOfToday, todayCards } from '../lib/queu
 import { nextLearningDue, useNow } from '../lib/useNow'
 import { pageScroller } from '../lib/scroller'
 import { useBusy } from '../lib/useBusy'
-import { isImeKey, nextOnEnter } from '../lib/formKeys'
+import { nextOnEnter } from '../lib/formKeys'
 import { Loading } from '../components/Loading'
 import { SpeakerIcon } from '../components/SpeakerIcon'
-import { PageHeader } from '../components/PageHeader'
+import { NoteLines } from '../components/NoteLines'
+import { PageHeader, type BackTarget } from '../components/PageHeader'
+import { SearchField } from '../components/SearchField'
 import { ActionSheet, Sheet } from '../components/Sheet'
 import { useConfirm } from '../components/Confirm'
 import { ShareLinks } from '../components/ShareLinks'
 import { keyboardFocused, ListSection, Switch, useToast } from '../components/controls'
 import {
-  CheckIcon, ChevronRightIcon, DownloadIcon, MoreIcon, PlayIcon, PlusIcon, SearchIcon, SelectIcon, ShareIcon,
-  SlidersIcon, SortIcon, SparklesIcon, TrashIcon, CloseIcon, FileIcon,
+  CheckIcon, ChevronRightIcon, DownloadIcon, MoreIcon, PlayIcon, PlusIcon, SelectIcon, ShareIcon,
+  SlidersIcon, SortIcon, SparklesIcon, TrashIcon, FileIcon,
 } from '../components/icons'
 import type { CardSuspended, NoteRecord } from '../../shared/types'
 import { MAX_FIELD_CHARS, SHARE_DAYS, TRASH_DAYS } from '../../shared/limits'
@@ -53,17 +57,8 @@ const SORTS: readonly (readonly [SortKey, string])[] = [
   ['added-asc', '最早改動'],
   ['kana', '五十音'],
 ]
-/** 搜尋的字只在例句裡時,列出那一句 */
-function ExampleHit({ example, search }: { example: string; search: string }) {
-  const line = exampleLines(example).find((l) => l.text.includes(search))
-  return line === undefined ? null : <span className="row-subtitle note-example" lang={line.ja ? 'ja' : undefined}>{line.text}</span>
-}
-
 /** 批次一次改超過這麼多筆,先確認一次(「全選」會選到整副) */
 const BATCH_CONFIRM_AT = 50
-
-type NoteStatus = 'active' | 'paused' | 'known'
-type CardLite = { state: number; due: number; suspended?: number }
 
 // 篩選出來是空的:順便說字怎麼會進這一類(複習時一個一個標,或在這裡一次標很多個)
 const MARK_HINT = '複習時按「⋯」，或用右上角「⋯」→「選取多個字」，都可以標。'
@@ -71,28 +66,6 @@ const EMPTY_STATUS_TEXT: Record<NoteStatus, readonly [string, string?]> = {
   known: ['還沒有標成「已會」的字', MARK_HINT],
   paused: ['還沒有標成「先不學」的字', MARK_HINT],
   active: ['每個字都標成「已會」或「先不學」了'],
-}
-
-/** 一筆 note 的狀態(彙總它的卡片):任一張已會 → 已會;任一張先不學 → 先不學;否則學習中 */
-function noteStatus(cards: CardLite[] | undefined): NoteStatus {
-  const s = Math.max(0, ...(cards ?? []).map((c) => c.suspended ?? 0))
-  return s === 2 ? 'known' : s === 1 ? 'paused' : 'active'
-}
-
-/**
- * 一筆 note 的狀態小標(彙總它的正/反向卡):已會/先不學 > 待複習 > 學習中。
- * 新卡與排程中的不標 —— 範本牌組裡上千筆都是新卡,每列都掛一個「新」只是雜訊。
- */
-function noteStateBadge(cards: CardLite[] | undefined, now: number) {
-  if (!cards || cards.length === 0) return null
-  const status = noteStatus(cards)
-  if (status === 'known') return { label: '已會', cls: 'known' }
-  if (status === 'paused') return { label: '先不學', cls: 'paused' }
-  if (cards.some((c) => c.state !== State.New && c.due <= now)) return { label: '待複習', cls: 'due' }
-  if (cards.some((c) => c.state === State.Learning || c.state === State.Relearning)) {
-    return { label: '學習中', cls: 'learn' }
-  }
-  return null
 }
 
 export default function DeckDetail() {
@@ -150,15 +123,11 @@ export default function DeckDetail() {
   // 搜尋、排序或狀態篩選變了就從頭算起
   useEffect(() => { setVisibleCount(PAGE_SIZE) }, [search, sort, status])
 
-  const cardsByNote = useMemo(() => {
-    const m = new Map<string, CardLite[]>()
-    for (const c of deckCards ?? []) {
-      const list = m.get(c.note_id)
-      if (list) list.push(c)
-      else m.set(c.note_id, [c])
-    }
-    return m
-  }, [deckCards])
+  const cardsByNote = useMemo(() => groupByNote(deckCards ?? []), [deckCards])
+  // 正在找的字;沒在找就不必把整副的字都轉一遍
+  const q = foldText(search.trim())
+  const searching = q !== ''
+  const entries = useMemo(() => new Map(searching ? (notes ?? []).map((n) => [n.id, searchEntry(n)]) : []), [notes, searching])
 
   const sorted = useMemo(() => {
     if (!notes) return []
@@ -219,9 +188,12 @@ export default function DeckDetail() {
   // 分享失敗時給不給「重試」:牌組太大的話再傳一次也一樣
   const [shareCanRetry, setShareCanRetry] = useState(false)
 
-  const openNew = () => {
+  // 搜尋頁「新增這個字」帶過來、先填好的字:沒有再打別的就不算有沒存的東西
+  const [prefill, setPrefill] = useState('')
+  const openNew = (expression = '') => {
     lookupSeq.current++
-    setEditingId('new'); setForm(EMPTY); setMoveTo(null); setAddedLabel(null); setAddedAny(false); setErrMsg(null); setAccentHint(''); setAccentErr(''); setRequiredErr(null); setLooking(false)
+    setPrefill(expression)
+    setEditingId('new'); setForm({ ...EMPTY, expression }); setMoveTo(null); setAddedLabel(null); setAddedAny(false); setErrMsg(null); setAccentHint(''); setAccentErr(''); setRequiredErr(null); setLooking(false)
   }
   const openEdit = (n: NoteRecord) => {
     lookupSeq.current++
@@ -240,16 +212,20 @@ export default function DeckDetail() {
     setEditingId(null); setForm(EMPTY); setMoveTo(null); setAddedLabel(null); setAddedAny(false); setErrMsg(null); setAccentErr(''); setRequiredErr(null); setLooking(false)
   }
 
-  // 統計頁「常忘的字」連過來帶著 ?note=:直接打開那個字。用過就從網址拿掉,重新整理、按上一頁都不再打開
+  // 統計頁「常忘的字」、搜尋頁連過來帶著 ?note=:直接打開那個字;搜尋頁找不到的字帶著 add:直接打開新增。
+  // 用過就拿掉,重新整理、按上一頁都不再打開。左上的返回是回到那一頁,接著看下一個
+  const { state: linkState } = useLocation() as { state: { back?: BackTarget; add?: string } | null }
   const [searchParams, setSearchParams] = useSearchParams()
   const wanted = searchParams.get('note')
+  const toAdd = linkState?.add
   const loaded = notes !== undefined
   useEffect(() => {
-    if (wanted === null || !loaded) return
+    if (!loaded || (wanted === null && toAdd === undefined)) return
     const note = notes.find((n) => n.id === wanted)
     if (note !== undefined) openEdit(note)
-    setSearchParams({}, { replace: true })
-  }, [wanted, loaded])
+    else if (toAdd !== undefined) openNew(toAdd)
+    setSearchParams({}, { replace: true, state: { back: linkState?.back } })
+  }, [wanted, toAdd, loaded])
 
   // 卡片也要等:還沒讀到時算出來是 0 張,按鈕會先閃一下「今天完成了」
   if (deck === undefined || !notes || !todayLogs || !deckCards) return <Loading />
@@ -267,12 +243,10 @@ export default function DeckDetail() {
     )
   }
 
-  const inWord = (n: NoteRecord) => [n.expression, n.reading, n.meaning].some((s) => s.includes(search))
-  const matchesSearch = (n: NoteRecord) => search === '' || inWord(n) || (n.example ?? '').includes(search)
+  const matchesSearch = (n: NoteRecord) => !searching || matches(entries.get(n.id)!, q)
   const filtered = sorted.filter((n) =>
     matchesSearch(n) && (status === 'all' || noteStatus(cardsByNote.get(n.id)) === status))
   const shown = filtered.slice(0, visibleCount)
-  const listNow = now
   const statusCounts = { known: 0, paused: 0 }
   for (const n of notes) {
     const st = noteStatus(cardsByNote.get(n.id))
@@ -483,6 +457,7 @@ export default function DeckDetail() {
         setLooking(false)
         setAddedLabel(form.expression.trim())
         setAddedAny(true)
+        setPrefill('')
         setForm({ ...EMPTY, reversed: form.reversed })
         setAccentHint('')
         setRequiredErr(null)
@@ -651,7 +626,7 @@ export default function DeckDetail() {
   // 面板裡有沒存的東西:新增時任一欄有字;編輯時跟原本那筆不一樣(或選了要搬去別副)
   const editingNote = !isNew && editingId !== null ? notes.find((n) => n.id === editingId) : undefined
   const noteDirty = isNew
-    ? [form.expression, form.reading, form.meaning, form.accent, form.example].some((v) => v.trim() !== '')
+    ? form.expression.trim() !== prefill || [form.reading, form.meaning, form.accent, form.example].some((v) => v.trim() !== '')
     : editingNote !== undefined && (
       form.expression !== editingNote.expression || form.reading !== editingNote.reading
       || form.meaning !== editingNote.meaning || form.accent !== editingNote.accent || form.example !== (editingNote.example ?? '')
@@ -670,7 +645,7 @@ export default function DeckDetail() {
     ['paused', '先不學', chipCounts.paused],
   ]
   // 「全部」又沒有搜尋時不會是空的(空牌組走上面的空狀態)
-  const [emptyMsg, emptyHint]: readonly [string, string?] = search !== '' ? [`找不到「${search}」`]
+  const [emptyMsg, emptyHint]: readonly [string, string?] = searching ? [`找不到「${search.trim()}」`]
     : status === 'all' ? [''] : EMPTY_STATUS_TEXT[status]
   /**
    * 換狀態篩選。moveFocus:用鍵盤換的,焦點跟著走 —— 方向鍵停到新的那顆 chip。
@@ -696,7 +671,7 @@ export default function DeckDetail() {
     <>
       <PageHeader
         title={deck.name}
-        back={selecting ? undefined : { to: '/', label: '牌組' }}
+        back={selecting ? undefined : linkState?.back ?? { to: '/', label: '牌組' }}
         leading={selecting ? <button className="btn plain" onClick={(e) => exitSelecting(false, e.detail === 0)}>完成</button> : undefined}
         actions={selecting ? (
           <button className="btn plain" onClick={() => setSelected(allSelected ? new Set() : new Set(filtered.map((n) => n.id)))}>
@@ -729,7 +704,7 @@ export default function DeckDetail() {
           ) : (
             <span className="btn lg secondary deck-review-btn" aria-disabled="true"><CheckIcon size={18} />今天完成了</span>
           )}
-          <button className="btn lg tinted deck-add-btn" onClick={openNew}><PlusIcon size={18} />新增</button>
+          <button className="btn lg tinted deck-add-btn" onClick={() => openNew()}><PlusIcon size={18} />新增</button>
         </div>
       )}
 
@@ -749,23 +724,14 @@ export default function DeckDetail() {
           <h2>還沒有卡片</h2>
           <p>一張一張加，或是把整份單字表用 CSV 匯進來。</p>
           <div className="btn-stack">
-            <button className="btn lg" onClick={openNew}>新增卡片</button>
+            <button className="btn lg" onClick={() => openNew()}>新增卡片</button>
             <Link to={`/import?mode=csv&deck=${deck.id}`} className="btn lg secondary">匯入 CSV</Link>
           </div>
         </div>
       ) : (
         <>
           <div className="list-tools">
-            <div className="search-field">
-              <SearchIcon />
-              {/* 按鍵盤的「搜尋」就收起鍵盤,結果才不會被擋住一半(日文選字時的 Enter 不算) */}
-              <input type="search" placeholder="搜尋單字、讀音或意思" value={search} aria-label="搜尋卡片" enterKeyHint="search"
-                onChange={(e) => setSearch(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !isImeKey(e)) e.currentTarget.blur() }} />
-              {search !== '' && (
-                <button className="search-clear" aria-label="清除搜尋" onClick={() => setSearch('')}><CloseIcon size={16} /></button>
-              )}
-            </div>
+            <SearchField label="搜尋這副牌組" value={search} onChange={setSearch} />
             <button ref={sortBtn} className="icon-btn filled" aria-label={`排序：${SORTS.find(([k]) => k === sort)?.[1]}`}
               onClick={() => setSortOpen(true)}><SortIcon /></button>
           </div>
@@ -783,7 +749,6 @@ export default function DeckDetail() {
 
           <ul className="list note-list">
             {shown.map((n) => {
-              const badge = noteStateBadge(cardsByNote.get(n.id), listNow)
               const isSel = selected.has(n.id)
               return (
                 <li key={n.id}>
@@ -792,16 +757,7 @@ export default function DeckDetail() {
                     onClick={() => (selecting ? toggleSelected(n.id) : openEdit(n))}>
                     {selecting && <span className={`select-mark${isSel ? ' on' : ''}`} aria-hidden="true"><CheckIcon size={14} /></span>}
                     <span className="row-main">
-                      <span className="note-line1">
-                        <span className="note-expr" lang="ja">{n.expression}</span>
-                        {badge !== null && <span className={`badge ${badge.cls}`}>{badge.label}</span>}
-                      </span>
-                      <span className="row-subtitle note-line2">
-                        {n.reading && n.reading !== n.expression && <span className="note-reading" lang="ja">{n.reading}</span>}
-                        <span className="note-meaning">{n.meaning}</span>
-                      </span>
-                      {/* 只有例句裡找到的:把那一句列出來,不然看不出為什麼會出現在結果裡 */}
-                      {search !== '' && !inWord(n) && <ExampleHit example={n.example ?? ''} search={search} />}
+                      <NoteLines note={n} cards={cardsByNote.get(n.id)} now={now} q={q} />
                     </span>
                     {!selecting && <span className="row-chevron"><ChevronRightIcon /></span>}
                   </button>
@@ -814,8 +770,11 @@ export default function DeckDetail() {
               <p>{emptyMsg}</p>
               {emptyHint !== undefined && <p className="hint">{emptyHint}</p>}
               <button className="btn plain" onClick={() => { setSearch(''); setStatus('all') }}>
-                {search !== '' ? '清除搜尋' : '顯示全部'}
+                {searching ? '清除搜尋' : '顯示全部'}
               </button>
+              {searching && allDecks !== undefined && allDecks.length > 1 && (
+                <Link to="/search" state={{ q: search.trim() }} className="btn plain">在所有牌組裡找</Link>
+              )}
             </div>
           )}
           <div ref={setSentinel} />

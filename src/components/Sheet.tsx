@@ -141,8 +141,9 @@ export function ActionSheet({ open, onClose, title, message, actions }: ActionSh
                 {s.message !== undefined && <div className="action-message">{s.message}</div>}
               </div>
             )}
-            {s.items.map((a) => (
-              <button key={a.label} type="button" disabled={a.disabled} aria-current={a.current || undefined}
+            {/* 不拿 label 當 key:搜尋頁列的是牌組名稱,兩副可以同名 */}
+            {s.items.map((a, i) => (
+              <button key={i} type="button" disabled={a.disabled} aria-current={a.current || undefined}
                 aria-keyshortcuts={a.hint} className={`action${a.destructive ? ' destructive' : ''}`}
                 onClick={() => { onClose(); a.onSelect() }}>
                 {/* 快捷鍵交給 aria-keyshortcuts 唸,字母本身不算進名稱(不然唸成「編輯這張E」) */}

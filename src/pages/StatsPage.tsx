@@ -11,7 +11,7 @@ import { MIN_REVIEWS_TO_OPTIMIZE } from '../lib/fsrsOptimizer'
 import { Loading } from '../components/Loading'
 import { DayBars, Donut } from '../components/Charts'
 import { ChartIcon, ChevronRightIcon } from '../components/icons'
-import { PageHeader } from '../components/PageHeader'
+import { PageHeader, type BackTarget } from '../components/PageHeader'
 import { Link } from 'react-router-dom'
 import './stats.css'
 
@@ -63,6 +63,9 @@ function addDays(start: number, n: number): number {
 /** 句子裡的日期:數字前後空一格,「今天」不用 */
 const inSentence = (day: string) => (day === TODAY ? day : ` ${day} `)
 
+/** 改完一個字回到這一頁,接著改下一個 */
+const BACK: BackTarget = { to: '/stats', label: '統計' }
+
 /**
  * 常忘的字。只列出來沒有用,要說接下來做什麼:硬背通常背不起來,換個記法才有效 —— 點進去就是那個字的編輯畫面。
  * 沒有常忘的字就不佔位置
@@ -78,7 +81,7 @@ function HardWords({ words }: { words: Leech[] }) {
       <ul className="hard-words">
         {(all ? words : words.slice(0, HARD_WORDS_FIRST)).map(({ note, lapses }) => (
           <li key={note.id}>
-            <Link className="row" to={`/deck/${note.deck_id}?note=${note.id}`}>
+            <Link className="row" to={`/deck/${note.deck_id}?note=${note.id}`} state={{ back: BACK }}>
               <span className="row-main">
                 <span className="hard-word">
                   <span lang="ja">{note.expression}</span>

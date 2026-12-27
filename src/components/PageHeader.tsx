@@ -3,12 +3,15 @@ import { Link } from 'react-router-dom'
 import { ChevronLeftIcon } from './icons'
 import { onPageScroll, pageScrollTop, scrollPageTo } from '../lib/scroller'
 
+/** 返回哪裡。state:回去時一起帶上的瀏覽紀錄 state(例如搜尋頁打到一半的字) */
+export interface BackTarget { to: string; label: string; state?: unknown }
+
 interface Props {
   title: ReactNode
   /** 導覽列中間的小標題(捲動後出現);預設跟大標題一樣 */
   shortTitle?: string
   /** 返回上一層:{ to: '/', label: '牌組' } */
-  back?: { to: string; label: string }
+  back?: BackTarget
   /** 導覽列左側另外放的東西(例如批次選取時的「取消」),有 back 時不顯示 */
   leading?: ReactNode
   /** 導覽列右側的圖示鈕 */
@@ -43,7 +46,7 @@ export function PageHeader({ title, shortTitle, back, leading, actions, subtitle
       <div className={`nav-bar${scrolled ? ' scrolled' : ''}`}>
         <div className="nav-bar-side">
           {back ? (
-            <Link to={back.to} className="back-btn"><ChevronLeftIcon size={24} />{back.label}</Link>
+            <Link to={back.to} state={back.state} className="back-btn"><ChevronLeftIcon size={24} />{back.label}</Link>
           ) : leading}
         </div>
         {/* 捲下去才出現的小標題:點它捲回頂端(頁面在內層捲,iPhone 點狀態列捲回頂端不管用) */}

@@ -203,6 +203,7 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .search-field { position: relative; display: flex; align-items: center; }
 .search-field > svg { position: absolute; left: 10px; color: var(--text-3); pointer-events: none; }
 .search-field input { padding-left: 36px; padding-right: 40px; min-height: 40px; }
+.search-field input::-webkit-search-cancel-button { display: none; }
 .search-clear {
   position: absolute; right: 2px; width: 40px; height: 40px;
   display: inline-flex; align-items: center; justify-content: center;

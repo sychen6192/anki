@@ -22,7 +22,7 @@ import { ActionSheet, Sheet } from '../components/Sheet'
 import { JoinSpaceSheet } from '../components/JoinSpaceSheet'
 import { ListSection, useToast } from '../components/controls'
 import {
-  CheckIcon, DecksIcon, FileIcon, FlameIcon, LayersIcon, LinkIcon, NewDeckIcon, PlayIcon, PlusIcon, UploadIcon,
+  CheckIcon, DecksIcon, FileIcon, FlameIcon, LayersIcon, LinkIcon, NewDeckIcon, PlayIcon, PlusIcon, SearchIcon, UploadIcon,
 } from '../components/icons'
 import './home.css'
 
@@ -217,7 +217,10 @@ export default function DeckList() {
   return (
     <>
       <PageHeader title="牌組" docTitle="" actions={
-        <button className="icon-btn" aria-label="新增牌組或匯入" aria-haspopup="dialog" onClick={() => setMenuOpen(true)}><PlusIcon /></button>
+        <>
+          {totalWords > 0 && <Link to="/search" className="icon-btn" aria-label="搜尋所有牌組"><SearchIcon size={20} /></Link>}
+          <button className="icon-btn" aria-label="新增牌組或匯入" aria-haspopup="dialog" onClick={() => setMenuOpen(true)}><PlusIcon /></button>
+        </>
       } />
 
       {newKey !== null && <KeyCreated keyValue={newKey} onDone={() => setNewKey(null)} />}
