@@ -1,4 +1,5 @@
 import { Hono, type Context, type MiddlewareHandler } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import type {
   CardRecord, ConflictTable, DeckRecord, NoteRecord, ReviewLogRecord, SettingRecord, SyncPush, SyncPullResponse,
   SyncPushResponse,
@@ -51,11 +52,13 @@ app.use('/api/*', async (c, next) => {
   c.header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'")
 })
 
-// 監看服務用這個看網站還活著嗎:順便問資料庫一句,資料庫連不上時回 500,不是一切正常
-app.get('/api/health', async (c) => {
-  await c.env.DB.prepare("SELECT value FROM meta WHERE key = 'seq'").first()
-  return c.json({ ok: true })
-})
+/**
+ * 一個請求的內容最大多少。最大的是推送:客戶端每批最多 200 列、約 1 MB(見 src/lib/sync.ts 的 PUSH_CHUNK_*),留好幾倍的餘裕。
+ * 讀到上限就停,沒帶 Content-Length(分塊傳送)的也擋得住 —— 不然一個請求可以有 100 MB,把 Worker 的記憶體用光
+ */
+const MAX_BODY_BYTES = 4_000_000
+const tooLarge = (c: Context): Response => c.json({ error: 'payload too large' }, 413)
+app.use('/api/*', bodyLimit({ maxSize: MAX_BODY_BYTES, onError: tooLarge }))
 
 // ---------- 限流 ----------
 // API 不用登入,誰都能打:沒有限流的話,一支腳本就能猜金鑰、把 D1 灌爆(帳單)、拿分享當免費的檔案空間。
@@ -129,6 +132,12 @@ async function overDailyUpload(c: AppContext, bytes: number, rows: number): Prom
   c.header('Retry-After', String(secondsToNextDay()))
   return c.json({ error: 'daily limit' }, 429)
 }
+
+// 監看服務用這個看網站還活著嗎:順便問資料庫一句,資料庫連不上時回 500,不是一切正常
+app.get('/api/health', limit('SYNC_LIMITER', 10), async (c) => {
+  await c.env.DB.prepare("SELECT value FROM meta WHERE key = 'seq'").first()
+  return c.json({ ok: true })
+})
 
 const TABLE_COLS = {
   decks: ['id', 'name', 'new_per_day', 'updated_at', 'deleted', 'namespace'],
@@ -206,8 +215,7 @@ const STATEMENTS_PER_BATCH = 100
 
 // 一個欄位最長 MAX_FIELD_CHARS 字(shared/limits.ts):不讓一個請求塞進幾 MB(灌爆 D1)。
 // 超過的那一列跳過(回報給客戶端,客戶端留著 dirty),同一次推送的其他列照常存,不會整台卡住
-/** 一次推送的上限:客戶端每批最多 200 列、約 1 MB(見 src/lib/sync.ts 的 PUSH_CHUNK_*),留好幾倍的餘裕 */
-const MAX_PUSH_BYTES = 4_000_000
+/** 一次推送最多幾列:客戶端每批最多 200 列 */
 const MAX_PUSH_ROWS = 1_000
 
 /**
@@ -372,17 +380,13 @@ app.post('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
   const checked = await checkSpace(c)
   if (checked instanceof Response) return checked
   const space = checked
-  if (Number(c.req.header('content-length') ?? 0) > MAX_PUSH_BYTES) return c.json({ error: 'payload too large' }, 413)
-  const raw = await c.req.text()
-  // 沒帶 Content-Length(分塊傳送)的也要擋:讀完再量一次
-  if (raw.length > MAX_PUSH_BYTES) return c.json({ error: 'payload too large' }, 413)
-  const bytes = Math.max(raw.length, Number(c.req.header('content-length')) || 0)
+  const raw = await c.req.arrayBuffer()
   let body: SyncPush | null = null
-  try { body = JSON.parse(raw) as SyncPush } catch { body = null }
+  try { body = JSON.parse(new TextDecoder().decode(raw)) as SyncPush } catch { body = null }
   if (body === null || typeof body !== 'object') return c.json({ error: 'invalid body' }, 400)
   const rowCount = SPACE_TABLES.reduce((n, t) => n + (Array.isArray(body[t]) ? (body[t] as unknown[]).length : 0), 0)
   if (rowCount > MAX_PUSH_ROWS) return c.json({ error: 'too many rows' }, 413)
-  const limited = rowCount > 0 ? await overDailyUpload(c, bytes, rowCount) : null
+  const limited = rowCount > 0 ? await overDailyUpload(c, raw.byteLength, rowCount) : null
   if (limited) return limited
   const db = c.env.DB
   // 跳過的列會回報給客戶端,客戶端據此保留 dirty(資料沒被丟掉,只是沒存進去)
@@ -659,6 +663,18 @@ function genShareCode(): string {
 
 interface ShareRow { expression: string; reading: string; meaning: string; accent: string; example?: string }
 
+/** 解開 gzip。幾十 KB 可以解成幾十 MB:解到上限就停,回 null */
+async function gunzip(body: ReadableStream<Uint8Array>): Promise<string | null> {
+  const decoder = new TextDecoder()
+  let text = '', size = 0
+  for await (const chunk of body.pipeThrough(new DecompressionStream('gzip'))) {
+    size += chunk.byteLength
+    if (size > MAX_BODY_BYTES) return null
+    text += decoder.decode(chunk, { stream: true })
+  }
+  return text + decoder.decode()
+}
+
 const readShare = (db: D1Database, code: string) =>
   db.prepare('SELECT name, payload FROM shares WHERE code = ? AND created_at >= ?')
     .bind(code, shareCutoff()).first<{ name: string; payload: string }>()
@@ -667,9 +683,8 @@ app.post('/api/share', limit('SHARE_CREATE_LIMITER', 60), async (c) => {
   // 大牌組的 JSON 上傳可觀(869 筆約 57KB),客戶端會 gzip(約剩 1/3)再送
   let body: { name?: unknown; rows?: unknown } | null = null
   try {
-    const text = c.req.header('x-body-gzip') === '1'
-      ? await new Response(c.req.raw.body!.pipeThrough(new DecompressionStream('gzip'))).text()
-      : await c.req.text()
+    const text = c.req.header('x-body-gzip') === '1' ? await gunzip(c.req.raw.body!) : await c.req.text()
+    if (text === null) return tooLarge(c)
     body = JSON.parse(text) as { name?: unknown; rows?: unknown }
   } catch {
     body = null

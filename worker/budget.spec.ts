@@ -30,15 +30,15 @@ describe('一天的上傳額度', () => {
     expect((await call('POST', '/api/sync', big)).status).toBe(200)
     const size = new TextEncoder().encode(JSON.stringify(big)).length
     expect(size).toBeGreaterThan(3000)
-    // 測試環境的請求沒有 Content-Length,照字數算;瀏覽器一定會帶
-    expect((await usage())[0].bytes).toBe(1500 + JSON.stringify(big).length)
+    // 測試環境的請求沒有 Content-Length(分塊傳送的也沒有):照讀到的算
+    expect((await usage())[0].bytes).toBe(1500 + size)
     expect((await call('POST', '/api/share', share)).status).toBe(200)
-    expect((await usage())[0].bytes).toBe(2000 + JSON.stringify(big).length)
+    expect((await usage())[0].bytes).toBe(2000 + size)
     // IPv6 整段 /64 算同一個;本機、拿不到 IP 的不算
     await call('POST', '/api/sync', decks(1), '2001:db8:1:2::9')
     await call('POST', '/api/sync', decks(1), '127.0.0.1')
     await call('POST', '/api/sync', decks(1), null)
-    expect(await usage()).toEqual([{ who: '2001:db8:1:2::/64', bytes: 500 }, { who: IP, bytes: 2000 + JSON.stringify(big).length }])
+    expect(await usage()).toEqual([{ who: '2001:db8:1:2::/64', bytes: 500 }, { who: IP, bytes: 2000 + size }])
   })
 
   it('用完了:推送、分享回 429、什麼都沒寫,說明天再來;別的來源不受影響,自己還是拉得到、刪得掉', async () => {
@@ -78,11 +78,36 @@ describe('一天的上傳額度', () => {
 
 describe('GET /api/health', () => {
   it('資料庫連得上才是正常', async () => {
-    const health = (bindings: object) => call('GET', '/api/health', undefined, null, bindings)
+    const health = (bindings: object) => call('GET', '/api/health', undefined, IP, bindings)
     const ok = await health(env)
     expect(ok.status).toBe(200)
     expect(await ok.json()).toEqual({ ok: true })
     const down = { prepare: () => { throw new Error('D1 is overloaded') } }
     expect((await health({ ...env, DB: down })).status).toBe(500)
+    // 誰都能打:一樣要限流,擋下來的不去問資料庫
+    expect((await health({ ...env, DB: down, SYNC_LIMITER: { limit: async () => ({ success: false }) } })).status).toBe(429)
+  })
+})
+
+describe('請求的內容太大', () => {
+  const MB = 1_000_000
+  const send = (path: string, body: BodyInit, headers = {}, method = 'POST') => app.request(path, {
+    method, body, headers: { 'content-type': 'application/json', 'x-sync-space': K, 'cf-connecting-ip': IP, ...headers },
+  }, env)
+
+  it('讀到上限就停,不靠 Content-Length:每個收內容的端點都一樣', async () => {
+    const huge = JSON.stringify({ name: 'A', items: [], pad: '長'.repeat(1.5 * MB) }) // 字數沒超過,bytes 超過
+    for (const [method, path] of [['POST', '/api/sync'], ['POST', '/api/share'], ['POST', '/api/accent/lookup'], ['PUT', '/api/reminder'], ['DELETE', '/api/reminder']]) {
+      const res = await send(path, huge, {}, method)
+      expect([path, res.status, await res.json()]).toEqual([path, 413, { error: 'payload too large' }])
+    }
+    expect(await usage()).toEqual([])
+  })
+
+  it('壓縮過的照解開之後算:幾十 KB 可以解成幾十 MB', async () => {
+    const zeros = new Blob(Array.from({ length: 40 }, () => new Uint8Array(MB)))
+    const bomb = await new Response(zeros.stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()
+    expect(bomb.byteLength).toBeLessThan(MB / 10)
+    expect((await send('/api/share', bomb, { 'x-body-gzip': '1' })).status).toBe(413)
   })
 })
