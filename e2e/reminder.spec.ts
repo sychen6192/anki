@@ -35,13 +35,20 @@ async function receivePush(page: Page): Promise<{ title: string; body: string; s
     cdp.on('ServiceWorker.workerRegistrationUpdated', (e) => { if (e.registrations.length > 0) resolve(e.registrations[0].registrationId) })
     void cdp.send('ServiceWorker.enable')
   })
+  // 等瀏覽器說「跳出來了」才問有哪些通知:剛好在跳的那一瞬間去問,Chromium 會把它從清單上清掉
+  // (一直問的話大約六次有一次),看起來就像沒有跳
+  const service = 'notifications'
+  await cdp.send('BackgroundService.setRecording', { shouldRecord: true, service })
+  await cdp.send('BackgroundService.clearEvents', { service })
+  const displayed = new Promise<void>((resolve) => {
+    cdp.on('BackgroundService.backgroundServiceEventReceived', (e) => { if (e.backgroundServiceEvent.eventName === 'Notification displayed') resolve() })
+  })
+  await cdp.send('BackgroundService.startObserving', { service })
   await cdp.send('ServiceWorker.deliverPushMessage', { origin: new URL(page.url()).origin, registrationId, data: '' })
-  let shown: { title: string; body: string; silent: boolean | null }[] = []
-  await expect.poll(async () => {
-    shown = await page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications())
-      .map(({ title, body, silent }) => ({ title, body, silent })))
-    return shown.length
-  }, { timeout: 15_000 }).toBe(1)
+  await displayed
+  const shown = await page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications())
+    .map(({ title, body, silent }) => ({ title, body, silent })))
+  expect(shown).toHaveLength(1)
   await cdp.detach()
   return shown[0]
 }
