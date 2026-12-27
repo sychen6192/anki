@@ -131,18 +131,23 @@ export function isIOS(ua: string, maxTouchPoints = 0): boolean {
 }
 
 /**
- * 在這個瀏覽器匯入的資料,會不會和另外裝的字卡 App 分開存。
+ * 在這個瀏覽器匯入的資料,會不會和從這裡裝的字卡 App 分開存。
  * - iPhone/iPad:主畫面的 App 與 Safari(以及 iOS 上的 Chrome 等)各有各的儲存空間
  * - Mac 的 Safari:「加入 Dock」的網頁 App 也不和 Safari 共用資料
- * - Mac/Linux 的 Firefox:這兩個平台的 Firefox 不能安裝網頁 App,App 一定裝在別的瀏覽器。
- *   Android 版 Firefox 的「電腦版網站」也送 X11 的 UA(平板預設就開),但它和從它裝的 App 共用資料,
- *   所以觸控為主的裝置(touchPrimary)不算
  * - App 的內建瀏覽器:自己一份
  * Android 的 Chrome/Firefox、桌機的 Chrome/Edge 與從它安裝的 App 共用資料,不必提醒。
  */
-export function storageSeparateFromApp(ua: string, maxTouchPoints: number, touchPrimary = false): boolean {
+export function storageSeparateFromApp(ua: string, maxTouchPoints: number): boolean {
   const macSafari = /Macintosh/.test(ua) && /Version\/[\d.]+ .*Safari\//.test(ua)
     && !/Chrome\/|Chromium\/|Edg\/|Firefox\/|OPR\//.test(ua)
-  const desktopFirefox = /Firefox\//.test(ua) && (/Macintosh/.test(ua) || (/X11/.test(ua) && !touchPrimary))
-  return isIOS(ua, maxTouchPoints) || macSafari || desktopFirefox || isInAppBrowser(ua, maxTouchPoints)
+  return isIOS(ua, maxTouchPoints) || macSafari || isInAppBrowser(ua, maxTouchPoints)
+}
+
+/**
+ * 裝不了網頁 App 的瀏覽器(Mac、Linux 的 Firefox):直接用就好,不教人「加到主畫面」;
+ * 有字卡 App 的話一定裝在別的瀏覽器,在這裡匯入的那邊看不到。
+ * Android 版 Firefox 的「電腦版網站」也送 X11 的 UA(平板預設就開),但它裝得了,所以觸控為主的裝置(touchPrimary)不算
+ */
+export function cannotInstallApp(ua: string, touchPrimary = false): boolean {
+  return /Firefox\//.test(ua) && (/Macintosh/.test(ua) || (/X11/.test(ua) && !touchPrimary))
 }

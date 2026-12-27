@@ -83,8 +83,9 @@
 .expression:focus, .card-answer:focus, .review-done h1:focus { outline: none; }
 .expression {
   /* 依卡片的寬度(--card-w)和字數(--n,Review.tsx 寫入)算字級:整個字放得進一行就不斷行,
-     最大 48px、最小 22px;太長的片語到最小字級還放不下才換行 */
-  font-size: clamp(var(--fs-title2), calc(var(--card-w) / var(--n, 4) - 1px), var(--fs-display));
+     最大 48px、最小 22px;太長的片語到最小字級還放不下才換行。
+     每個字留 2px:裝置的日文字型沒有粗體時由瀏覽器加粗,字會變寬(Firefox、Linux),「おはようございます」只差一個「す」就擠到第二行 */
+  font-size: clamp(var(--fs-title2), calc(var(--card-w) / var(--n, 4) - 2px), var(--fs-display));
   font-weight: 700; letter-spacing: -0.01em; line-height: 1.25;
   line-break: strict; overflow-wrap: anywhere;
   /* 放不下時斷在詞與詞之間(「お誕生日／おめでとうございます」),不是「…ござ／います」。
@@ -245,7 +246,7 @@
 /* 更矮的橫放(iPhone SE 的 568×320):有標籤的卡片上方讓出 40px 之後,答案會被評分鍵蓋住 —— 字級上限壓到 34px 還回來 */
 @media (orientation: landscape) and (max-height: 340px) {
   .flashcard:has(.card-deck, .card-tag) .expression {
-    font-size: clamp(var(--fs-title2), calc(var(--card-w) / var(--n, 4) - 1px), 34px);
+    font-size: clamp(var(--fs-title2), calc(var(--card-w) / var(--n, 4) - 2px), 34px);
   }
 }
 @keyframes toast-in-top { from { opacity: 0; transform: translateY(-8px); } }

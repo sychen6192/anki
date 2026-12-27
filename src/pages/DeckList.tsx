@@ -8,7 +8,7 @@ import { countOf, currentStreak, decksToday } from '../db/queries'
 import { startOfToday } from '../lib/queue'
 import { useNow } from '../lib/useNow'
 import { adoptSyncSpace, CLOUD_DELETED, generateSyncKey, getSyncSpace, SYNC_SINCE } from '../lib/space'
-import { isStandaloneApp, isTouchDevice, storageSeparateFromApp } from '../lib/share'
+import { isStandaloneApp, storageSeparateFromApp } from '../lib/share'
 import { dropDeletedLastSpace, requestSync, syncNow } from '../lib/sync'
 import { errorText, humanizeSyncError, syncMessage } from '../lib/syncText'
 import { readLocal, writeLocal } from '../lib/localStore'
@@ -39,7 +39,7 @@ export interface DeletedDeckState { id: string; name: string; byKeyboard: boolea
 /** 在瀏覽器裡開(不是主畫面的 App),而且這個瀏覽器的資料和裝好的 App 分開存(iPhone、Mac Safari…) */
 function inSeparateBrowser(): boolean {
   if (typeof navigator === 'undefined' || isStandaloneApp()) return false
-  return storageSeparateFromApp(navigator.userAgent, navigator.maxTouchPoints ?? 0, isTouchDevice())
+  return storageSeparateFromApp(navigator.userAgent, navigator.maxTouchPoints ?? 0)
 }
 
 /**

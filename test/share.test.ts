@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
   ShareNotFoundError, ShareTooLargeError, createShare, fetchShare, isInAppBrowser, isStandaloneApp, isTouchDevice, normalizeSharedRows,
-  parseShareCode, revokeShare, shareUrlFor, storageSeparateFromApp,
+  cannotInstallApp, parseShareCode, revokeShare, shareUrlFor, storageSeparateFromApp,
 } from '../src/lib/share'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -203,14 +203,12 @@ describe('storageSeparateFromApp', () => {
     expect(storageSeparateFromApp(KAKAO_WEBVIEW, 5)).toBe(true)
   })
 
-  it('Mac / Linux 的 Firefox:不能安裝網頁 App,App 一定在別的瀏覽器', () => {
-    expect(storageSeparateFromApp(MAC_FIREFOX, 0)).toBe(true)
-    expect(storageSeparateFromApp(LINUX_FIREFOX, 0)).toBe(true)
-    expect(storageSeparateFromApp(LINUX_FIREFOX, 10, false)).toBe(true) // 有觸控螢幕的 Linux 筆電,主要還是用滑鼠
-  })
-
-  it('Android 版 Firefox 開電腦版網站(X11 的 UA、觸控為主):共用資料,不必提醒', () => {
-    expect(storageSeparateFromApp(ANDROID_FIREFOX_DESKTOP_SITE, 5, true)).toBe(false)
+  it('Mac / Linux 的 Firefox 裝不了網頁 App:不教人加到主畫面,只說 App 在別的瀏覽器時怎麼辦', () => {
+    for (const ua of [MAC_FIREFOX, LINUX_FIREFOX]) expect([storageSeparateFromApp(ua, 0), cannotInstallApp(ua)]).toEqual([false, true])
+    expect(cannotInstallApp(LINUX_FIREFOX, false)).toBe(true) // 有觸控螢幕的 Linux 筆電,主要還是用滑鼠
+    // Android 版 Firefox 開電腦版網站(X11 的 UA、觸控為主)、Windows 的 Firefox 都裝得了
+    expect(cannotInstallApp(ANDROID_FIREFOX_DESKTOP_SITE, true)).toBe(false)
+    for (const ua of [ANDROID_FIREFOX, WINDOWS_FIREFOX, MAC_CHROME, IPHONE_SAFARI, IPAD_DESKTOP_UA]) expect(cannotInstallApp(ua)).toBe(false)
   })
 
   it('Android Chrome / Firefox 與桌機的 Chrome / Edge、Windows Firefox:共用資料,不必提醒', () => {
