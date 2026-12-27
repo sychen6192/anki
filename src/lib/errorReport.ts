@@ -96,9 +96,11 @@ function send(e: unknown, kind: ErrorReport['kind'], componentStack?: string): b
   const report: ErrorReport = {
     ...what, version: import.meta.env.VITE_APP_VERSION ?? '', standalone: window.matchMedia('(display-mode: standalone)').matches,
   }
-  // keepalive:馬上按「重新載入」也送得完。送不出去就算了,不能因為回報又多一個錯誤
+  // keepalive:馬上按「重新載入」也送得完。送不出去就算了,不能因為回報又多一個錯誤。
+  // no-referrer:不然瀏覽器會自己附上整個網址,牌組代號、分享代碼都在裡面
   void fetch('/api/errors', {
-    method: 'POST', keepalive: true, headers: { 'content-type': 'application/json' }, body: JSON.stringify(report),
+    method: 'POST', keepalive: true, referrerPolicy: 'no-referrer',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify(report),
   }).catch(() => {})
   return true
 }

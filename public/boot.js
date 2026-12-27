@@ -69,6 +69,7 @@ try {
       var stack = String((e.error && e.error.stack) || '').match(/[\w.-]+\.js:\d+:\d+/g) || [e.filename.split('/').pop() + ':' + e.lineno + ':' + e.colno]
       fetch('/api/errors', {
         method: 'POST',
+        referrerPolicy: 'no-referrer', // 不附上網址:裡面有牌組代號、分享代碼
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ kind: 'boot', name: (e.error && e.error.name) || 'Error', message: message, stack: stack.slice(0, 10) }),
       }).catch(function () {})

@@ -8,6 +8,10 @@ function reportsOf(page: Page): Record<string, unknown>[] {
   return got
 }
 
+/** 下一份回報帶的 Referer:瀏覽器會自己附上整個網址,裡面有牌組代號、分享代碼,回報說好了不送這些 */
+const refererOfReport = async (page: Page) =>
+  (await (await page.waitForRequest((r) => r.url().endsWith('/api/errors'))).allHeaders()).referer
+
 /** 把裝置上存的第一個字改成畫不出來的東西:用到它的那一頁就會出錯 */
 const breakFirstNote = (page: Page) => page.evaluate(() => new Promise<void>((resolve, reject) => {
   const open = indexedDB.open('anki-pwa')
@@ -68,8 +72,10 @@ test('裝到壞掉的一版:說打不開並回報,按重新載入會換成新的
     }
   })
   const reports = reportsOf(page)
+  const referer = refererOfReport(page)
   await page.goto('/')
   await expect(page.getByRole('heading', { name: '字卡打不開' })).toBeVisible()
+  expect(await referer).toBeUndefined()
   await expect.poll(() => reports).toEqual([{ kind: 'boot', name: 'TypeError', message: 'Uncaught TypeError: boom …', stack: [expect.stringMatching(/^index-[\w-]+\.js:1:7$/)] }])
   await page.reload()
   await expect(page.getByRole('heading', { name: '字卡打不開' })).toBeVisible()
@@ -101,10 +107,12 @@ test('有一頁出錯:自動回報錯在哪裡,不含單字;關掉就不送', as
   await breakFirstNote(page)
   const reports = reportsOf(page)
   const accepted = page.waitForResponse((r) => r.url().endsWith('/api/errors'))
+  const referer = refererOfReport(page)
   await page.reload()
   await expect(page.getByRole('heading', { name: '出了點問題' })).toBeVisible()
   await expect(page.getByText('已經自動回報')).toBeVisible()
   expect((await accepted).status()).toBe(204)
+  expect(await referer).toBeUndefined()
   expect(reports).toHaveLength(1)
   expect(reports[0]).toMatchObject({ kind: 'crash', page: '/deck', name: 'Error', message: 'Minified React error #31; visit … for the full message or use the non-minified dev environment for full errors and additional helpful warnings.', standalone: false, component: expect.arrayContaining([expect.stringMatching(/^DeckDetail-[\w-]+\.js:\d+:\d+$/)]) })
   expect(JSON.stringify(reports)).not.toMatch(/[\u3040-\u30ff\u4e00-\u9fff]/)

@@ -96,7 +96,8 @@ describe('送出', () => {
     vi.stubGlobal('navigator', { onLine: opts.offline !== true })
     const sent: ErrorReport[] = []
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
-      expect([url, init.method, init.keepalive]).toEqual(['/api/errors', 'POST', true])
+      // no-referrer:不附上網址(裡面有牌組代號、分享代碼)
+      expect([url, init.method, init.keepalive, init.referrerPolicy]).toEqual(['/api/errors', 'POST', true, 'no-referrer'])
       sent.push(JSON.parse(init.body as string) as ErrorReport)
       throw new TypeError('Failed to fetch') // 送不出去也不能再冒出一個錯誤
     })
