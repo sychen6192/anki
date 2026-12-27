@@ -65,6 +65,10 @@ test('一直忘的字列在統計頁,點進去直接編輯那個字', async ({ a
   await page.reload()
   await expect(page.getByText('好記的說法')).toBeVisible()
   await expect(page.getByRole('dialog')).toHaveCount(0)
+  // 左上的返回是回統計頁,接著改下一個
+  await page.locator('.back-btn', { hasText: '統計' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: '統計' })).toBeVisible()
+  await expect(page.getByRole('link', { name: /忘了 5 次/ })).toContainText('好記的說法')
 })
 
 test('誤刪牌組:馬上復原,或之後到設定復原', async ({ app }) => {
