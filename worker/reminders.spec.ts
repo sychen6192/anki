@@ -126,6 +126,9 @@ describe('設定提醒', () => {
 })
 
 describe('送出提醒', () => {
+  // 有人打開過提醒,就有金鑰了
+  beforeEach(async () => { await call('GET') })
+
   /** 驗證 VAPID:用公鑰驗簽章,回傳 JWT 的內容 */
   async function verify(authorization: string): Promise<{ aud: string; exp: number; sub: string; k: string }> {
     const [, t, k] = /^vapid t=([\w.-]+), k=([\w-]+)$/.exec(authorization)!
@@ -178,6 +181,21 @@ describe('送出提醒', () => {
     // 一直連不上:晚了一個小時就跳過這天
     expect(await sendReminders(env.DB, EIGHT_PM + 61 * 60_000, fetchFn)).toEqual({ late: 3 })
     expect((await rows()).map((r) => r.next_at)).toEqual(Array(5).fill(EIGHT_PM + DAY))
+  })
+
+  it('金鑰被刪掉(要換一把):先不送,等有人打開 App 產生新的 —— 排程不知道網站的網址,自己產生的話 Apple 會一直拒收', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await add('https://web.push.apple.com/a', EIGHT_PM)
+    await env.DB.prepare('DELETE FROM push_keys').run()
+    const { sent, fetchFn } = pushService()
+    expect(await sendReminders(env.DB, EIGHT_PM, fetchFn)).toEqual({})
+    expect(sent).toEqual([])
+    expect(log).toHaveBeenCalledTimes(1)
+    expect((await env.DB.prepare('SELECT * FROM push_keys').all()).results).toEqual([])
+    // 有人打開 App,金鑰就帶著網址;下一次排程照常送
+    await call('GET')
+    expect(await sendReminders(env.DB, EIGHT_PM + 5 * 60_000, fetchFn)).toEqual({ sent: 1 })
+    expect(await verify(new Headers(sent[0].init.headers).get('Authorization')!)).toMatchObject({ sub: 'https://cards.example' })
   })
 
   it('同一刻有很多人:一批一批送完,一次最多送 880 個,其餘下次接著送', async () => {

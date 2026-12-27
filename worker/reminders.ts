@@ -95,13 +95,15 @@ const base64url = (bytes: ArrayBuffer | Uint8Array): string =>
 
 interface PushKeys { public_key: string; private_jwk: string; subject: string }
 
+const savedPushKeys = (db: D1Database): Promise<PushKeys | null> =>
+  db.prepare('SELECT public_key, private_jwk, subject FROM push_keys').first<PushKeys>()
+
 /**
  * 這個網站的推播金鑰,第一次用到時產生。site 是網站的網址:推播服務出問題時要找得到人
  * (Apple 規定要有,只收 https 或 mailto)
  */
 async function pushKeys(db: D1Database, site: string): Promise<PushKeys> {
-  const read = () => db.prepare('SELECT public_key, private_jwk, subject FROM push_keys').first<PushKeys>()
-  const saved = await read()
+  const saved = await savedPushKeys(db)
   if (saved !== null) return saved
   const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']) as CryptoKeyPair
   const [pub, jwk] = await Promise.all([
@@ -110,7 +112,7 @@ async function pushKeys(db: D1Database, site: string): Promise<PushKeys> {
   // 兩個人同時第一次用到:先寫進去的算數,都拿資料庫裡那一組
   await db.prepare('INSERT OR IGNORE INTO push_keys (id, public_key, private_jwk, subject) VALUES (1, ?, ?, ?)')
     .bind(base64url(pub), JSON.stringify(jwk), site).run()
-  return (await read())!
+  return (await savedPushKeys(db))!
 }
 
 /** 瀏覽器訂閱推播時要的公鑰 */
@@ -147,7 +149,7 @@ export async function sendReminders(
   db: D1Database, now = Date.now(), fetchFn: typeof fetch = fetch,
 ): Promise<Partial<Record<Outcome, number>>> {
   const count: Partial<Record<Outcome, number>> = {}
-  let keys: PushKeys | undefined
+  let keys: PushKeys | null = null
   let sign: CryptoKey | undefined
   // 送給同一家的共用一個授權
   const auth = new Map<string, Promise<string>>()
@@ -180,9 +182,13 @@ export async function sendReminders(
     const { results: due } = await db.prepare('SELECT endpoint, time, tz, next_at FROM reminders WHERE next_at <= ? ORDER BY next_at LIMIT ?')
       .bind(now, CHUNK).all<Row>()
     if (due.length === 0) break
-    if (keys === undefined) {
-      // 有人訂閱就一定產生過金鑰了
-      keys = await pushKeys(db, '')
+    if (keys === null) {
+      keys = await savedPushKeys(db)
+      if (keys === null) {
+        // 金鑰被刪掉了(要換一把):等下一個打開 App 的人來產生。這裡不能自己產生 —— 不知道網站的網址,Apple 會一直拒收
+        console.error(JSON.stringify({ level: 'error', job: 'reminders', reason: 'no push key' }))
+        break
+      }
       sign = await crypto.subtle.importKey('jwk', JSON.parse(keys.private_jwk), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign'])
     }
     await setNext(db, due.map((r) => [r.endpoint, nextReminder(r.time, r.tz, now)])).run()
