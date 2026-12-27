@@ -10,6 +10,8 @@ const NETWORK_ERROR = /load failed|failed to fetch|networkerror|network request 
  */
 export function errorText(e: unknown): string {
   if (isStorageFull(e)) return '這台裝置的空間滿了，沒有存進去；清出一點空間再試一次'
+  // 選了檔案卻讀不到:多半是還在雲端硬碟、沒有真的在這台上
+  if (e instanceof DOMException && /^Not(Readable|Found)Error$/.test(e.name)) return '讀不到這個檔案。在雲端硬碟裡的話，先下載到這台裝置再選一次'
   const message = e instanceof Error ? e.message : String(e)
   return NETWORK_ERROR.test(message) ? '連不上伺服器，確認網路後再試一次' : message
 }

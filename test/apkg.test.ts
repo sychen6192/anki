@@ -1,10 +1,12 @@
 import { describe, it, expect } from 'vitest'
-import { zipSync } from 'fflate'
+import { zipSync, type Zippable } from 'fflate'
 import { zstdCompressSync } from 'node:zlib'
 import initSqlJs from 'sql.js'
 import { parseApkg } from '../src/lib/apkg'
 
 const SEP = '\u001f'
+
+const zip = (files: Zippable) => new Blob([zipSync(files)])
 
 const loadSql = () => initSqlJs({
   locateFile: (f: string) => new URL(`../node_modules/sql.js/dist/${f}`, import.meta.url).pathname,
@@ -85,7 +87,7 @@ async function dummyAnki2Bytes(): Promise<Uint8Array> {
 
 describe('parseApkg', () => {
   it('讀得出舊版 collection.anki2 的欄位名(依 ord 排序)與 notes', async () => {
-    const apkg = zipSync({ 'collection.anki2': await legacyDbBytes(), media: new Uint8Array() })
+    const apkg = zip({ 'collection.anki2': await legacyDbBytes(), media: new Uint8Array() })
     const parsed = await parseApkg(apkg, loadSql)
 
     expect(parsed.notetypes).toHaveLength(1)
@@ -100,7 +102,7 @@ describe('parseApkg', () => {
   })
 
   it('讀新版 collection.anki21b(zstd)而不是同一包裡的假 collection.anki2', async () => {
-    const apkg = zipSync({
+    const apkg = zip({
       'collection.anki21b': zstdCompressSync(await modernDbBytes()),
       'collection.anki2': await dummyAnki2Bytes(),
       meta: new Uint8Array([8, 3]),
@@ -114,7 +116,7 @@ describe('parseApkg', () => {
   })
 
   it('新版牌組名的 0x1f 分隔符轉成 ::', async () => {
-    const apkg = zipSync({
+    const apkg = zip({
       'collection.anki21b': zstdCompressSync(await modernDbBytes()),
       'collection.anki2': await dummyAnki2Bytes(),
     })
@@ -122,7 +124,7 @@ describe('parseApkg', () => {
   })
 
   it('勾了「支援舊版」時讀 collection.anki21,不讀假的 collection.anki2', async () => {
-    const apkg = zipSync({
+    const apkg = zip({
       'collection.anki21': await legacyDbBytes(),
       'collection.anki2': await dummyAnki2Bytes(),
     })
@@ -144,16 +146,70 @@ describe('parseApkg', () => {
     const bytes = db.export()
     db.close()
 
-    const parsed = await parseApkg(zipSync({ 'collection.anki2': bytes }), loadSql)
+    const parsed = await parseApkg(zip({ 'collection.anki2': bytes }), loadSql)
     expect(parsed.notetypes[0].fieldNames).toEqual(['Front', '欄位 2', '欄位 3'])
   })
 
   it('沒有 collection 檔時給明確錯誤', async () => {
-    const apkg = zipSync({ media: new Uint8Array([1, 2, 3]) })
+    const apkg = zip({ media: new Uint8Array([1, 2, 3]) })
     await expect(parseApkg(apkg, loadSql)).rejects.toThrow('找不到單字資料')
   })
 
   it('不是 zip 時給明確錯誤', async () => {
-    await expect(parseApkg(new Uint8Array([1, 2, 3, 4, 5]), loadSql)).rejects.toThrow('無法解開壓縮檔')
+    await expect(parseApkg(new Blob([new Uint8Array([1, 2, 3, 4, 5])]), loadSql)).rejects.toThrow('無法解開壓縮檔')
+    await expect(parseApkg(new Blob(['x'.repeat(100_000)]), loadSql)).rejects.toThrow('無法解開壓縮檔')
+    await expect(parseApkg(new Blob([]), loadSql)).rejects.toThrow('無法解開壓縮檔')
+  })
+})
+
+describe('有語音、圖片的牌組(整包可能好幾百 MB)', () => {
+  /** 記下讀了多少;整包讀進來就算錯 */
+  class Watched extends Blob {
+    read = 0
+    override slice(start = 0, end = this.size) { this.read += Math.min(end, this.size) - start; return super.slice(start, end) }
+    override arrayBuffer(): Promise<ArrayBuffer> { throw new Error('整包讀進記憶體了') }
+  }
+  const noise = (bytes: number) => Uint8Array.from({ length: bytes }, (_, i) => (i * 2654435761) >>> 24)
+  /** 改掉目錄或結尾裡的一個數字 */
+  const patched = (zipped: Uint8Array, signature: number, offset: number, value: number) => {
+    const copy = zipped.slice(), v = new DataView(copy.buffer)
+    let at = copy.length - 22
+    while (v.getUint32(at, true) !== signature) at--
+    v.setUint32(at + offset, value, true)
+    return new Blob([copy])
+  }
+
+  it('只讀目錄和單字資料庫,語音不讀進記憶體', async () => {
+    const collection = zstdCompressSync(await modernDbBytes())
+    // 新版 Anki 裡面的檔案都另外壓過,zip 不再壓一次(level 0)
+    const file = new Watched([zipSync({
+      'collection.anki21b': [collection, { level: 0 }],
+      'collection.anki2': await dummyAnki2Bytes(),
+      ...Object.fromEntries(Array.from({ length: 300 }, (_, i) => [String(i), [noise(10_000), { level: 0 as const }]])),
+    })])
+    expect(file.size).toBeGreaterThan(3_000_000)
+    expect((await parseApkg(file, loadSql)).notes).toHaveLength(3)
+    expect(file.read).toBeLessThan(collection.length + 150_000)
+  })
+
+  it('zip 結尾有註解也找得到目錄', async () => {
+    const zipped = zipSync({ 'collection.anki2': await legacyDbBytes() })
+    new DataView(zipped.buffer).setUint16(zipped.length - 2, 40_000, true)
+    expect((await parseApkg(new Blob([zipped, new Uint8Array(40_000)]), loadSql)).notes).toHaveLength(2)
+  })
+
+  it('下載到一半的、內容壞掉的:說清楚,不是「讀不出內容」', async () => {
+    const zipped = zipSync({ 'collection.anki21b': [zstdCompressSync(await modernDbBytes()), { level: 0 }], 'a.mp3': [noise(50_000), { level: 0 }] })
+    await expect(parseApkg(new Blob([zipped.slice(0, 40_000)]), loadSql)).rejects.toThrow('可能只下載了一半')
+    const broken = zipped.slice().fill(7, 100, 600)
+    await expect(parseApkg(new Blob([broken]), loadSql)).rejects.toThrow('可能只下載了一半')
+    // 解得開、但不是資料庫的:不要把 SQLite 的英文訊息直接給人看
+    await expect(parseApkg(zip({ 'collection.anki2': noise(5000) }), loadSql)).rejects.toThrow('這個牌組檔壞了')
+  })
+
+  it('單字資料庫太大、整包超過 4 GB:說明怎麼辦', async () => {
+    const zipped = zipSync({ 'collection.anki2': await legacyDbBytes() })
+    await expect(parseApkg(patched(zipped, 0x02014b50, 20, 61 * 1024 * 1024), loadSql)).rejects.toThrow('這副牌組的文字太多（61 MB），目前上限 60 MB')
+    await expect(parseApkg(patched(zipped, 0x06054b50, 16, 0xffffffff), loadSql)).rejects.toThrow('超過 4 GB')
   })
 })

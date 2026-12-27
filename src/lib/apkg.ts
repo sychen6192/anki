@@ -1,6 +1,6 @@
-import { unzipSync } from 'fflate'
 import { decompress as zstdDecompress } from 'fzstd'
 import type { Database, SqlJsStatic } from 'sql.js'
+import { readZipEntry, zipEntries } from './zipEntry'
 
 export interface ApkgNotetype { id: string; name: string; fieldNames: string[]; noteCount: number }
 export interface ApkgNote { notetypeId: string; fields: string[] }
@@ -20,6 +20,9 @@ const COLLECTION_FILES: { name: string; zstd: boolean }[] = [
   { name: 'collection.anki21', zstd: false },
   { name: 'collection.anki2', zstd: false },
 ]
+
+/** 單字資料庫(壓縮後)最大多少:解開加上 wasm 的記憶體約是它的好幾倍,手機撐不住更大的。語音、圖片不算,那些不會去讀 */
+const MAX_COLLECTION_MB = 60
 
 const FIELD_SEP = '\u001f'
 
@@ -104,8 +107,9 @@ function readMainDeckName(db: Database): string {
   }
 }
 
-function readCollection(db: Database): ApkgParse {
-  if (!tableExists(db, 'notes')) throw new Error('這個檔案裡讀不到單字，可能不是 Anki 匯出的牌組檔。請在 Anki 用「匯出」選 .apkg 格式重新匯出一次。')
+/** 不是 Anki 的資料庫(沒有單字的表)回 null */
+function readCollection(db: Database): ApkgParse | null {
+  if (!tableExists(db, 'notes')) return null
 
   const types = tableExists(db, 'notetypes') ? readNewSchemaNotetypes(db) : readLegacyNotetypes(db)
 
@@ -131,39 +135,43 @@ function readCollection(db: Database): ApkgParse {
   return { notetypes, notes, deckName: tableExists(db, 'cards') ? readMainDeckName(db) : '' }
 }
 
-function extractCollectionBytes(apkg: Uint8Array): Uint8Array {
-  let files: Record<string, Uint8Array>
-  try {
-    files = unzipSync(apkg)
-  } catch {
-    throw new Error('這不像是 Anki 牌組檔（.apkg）：無法解開壓縮檔。請在 Anki 用「匯出」選 .apkg 格式重新匯出一次。')
+const INCOMPLETE = '檔案不完整（可能只下載了一半）。請重新下載，或在 Anki 用「匯出」選 .apkg 格式重新匯出一次。'
+
+async function extractCollectionBytes(apkg: Blob): Promise<Uint8Array> {
+  const files = await zipEntries(apkg, COLLECTION_FILES.map((f) => f.name))
+  if (files === null) {
+    // 開頭是 zip、結尾的目錄卻不見了:下載到一半
+    throw new Error(await apkg.slice(0, 4).text() === 'PK\u0003\u0004' ? INCOMPLETE
+      : '這不像是 Anki 牌組檔（.apkg）：無法解開壓縮檔。請在 Anki 用「匯出」選 .apkg 格式重新匯出一次。')
   }
   for (const { name, zstd } of COLLECTION_FILES) {
-    const raw = files[name]
-    if (!raw) continue
-    if (!zstd) return raw
+    const entry = files.get(name)
+    if (entry === undefined) continue
+    const mb = entry.size / 1024 / 1024
+    if (mb > MAX_COLLECTION_MB) throw new Error(`這副牌組的文字太多（${mb.toFixed(0)} MB），目前上限 ${MAX_COLLECTION_MB} MB。請在 Anki 分成幾副匯出`)
+    const raw = await readZipEntry(apkg, entry)
     try {
-      return zstdDecompress(raw)
-    } catch {
-      throw new Error(`檔案解不開（可能下載不完整）。請在 Anki 用「匯出」選 .apkg 格式重新匯出一次。`)
-    }
+      if (raw !== null) return zstd ? zstdDecompress(raw) : raw
+    } catch { /* 和解不開 zip 一樣處理 */ }
+    throw new Error(INCOMPLETE)
   }
   throw new Error('這不像是 Anki 牌組檔（.apkg）：裡面找不到單字資料。請在 Anki 用「匯出」選 .apkg 格式重新匯出一次。')
 }
 
-/** 解析 .apkg 位元組,取出 note 文字與欄位名稱。不含排程、媒體與 tags。 */
-export async function parseApkg(apkg: Uint8Array, loadSql: SqlLoader = loadSqlInBrowser): Promise<ApkgParse> {
-  const bytes = extractCollectionBytes(apkg)
+/** 解析 .apkg,取出 note 文字與欄位名稱。不含排程、媒體與 tags。 */
+export async function parseApkg(apkg: Blob, loadSql: SqlLoader = loadSqlInBrowser): Promise<ApkgParse> {
+  const bytes = await extractCollectionBytes(apkg)
   const SQL = await loadSql()
-  let db: Database
+  let db: Database | undefined
+  let parsed: ApkgParse | null
   try {
-    db = new SQL.Database(bytes)
+    db = new SQL.Database(bytes) // 內容不對的也開得起來,讀的時候才丟錯
+    parsed = readCollection(db)
   } catch {
     throw new Error('這個牌組檔壞了，讀不出內容。請在 Anki 用「匯出」選 .apkg 格式重新匯出一次。')
-  }
-  try {
-    return readCollection(db)
   } finally {
-    db.close()
+    db?.close()
   }
+  if (parsed === null) throw new Error('這個檔案裡讀不到單字，可能不是 Anki 匯出的牌組檔。請在 Anki 用「匯出」選 .apkg 格式重新匯出一次。')
+  return parsed
 }

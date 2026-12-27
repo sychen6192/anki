@@ -40,6 +40,7 @@ describe('errorText(同步以外的錯誤)', () => {
     expect(errorText(new TypeError('Failed to fetch'))).toBe('連不上伺服器，確認網路後再試一次')
     expect(errorText(new TypeError('Load failed'))).toBe('連不上伺服器，確認網路後再試一次')
     expect(errorText(new Error('分享的牌組不存在'))).toBe('分享的牌組不存在')
+    expect(errorText(new DOMException('The requested file could not be read', 'NotReadableError'))).toMatch(/^讀不到這個檔案/)
     expect(errorText('oops')).toBe('oops')
   })
 })

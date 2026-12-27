@@ -38,8 +38,6 @@ const FIELD_LABELS: readonly (readonly [MappingField, string])[] = [
 const OPTIONAL_FIELDS = new Set<MappingField>(['reading', 'accent', 'example', 'exampleTranslation'])
 // 一格例句超過這麼多行,多半是少了一個引號、後面幾列被併了進來
 const MAX_EXAMPLE_LINES = 8
-// 解壓 + wasm heap 的峰值約為原始 DB 的 2~3 倍,手機瀏覽器撐不住更大的檔案
-const MAX_APKG_BYTES = 60 * 1024 * 1024
 
 type Mode = 'csv' | 'apkg' | 'templates' | 'share'
 
@@ -201,6 +199,8 @@ export default function ImportPage() {
   const autoTarget = useRef<string | null>(null)
   // 使用者在選單裡特地選了「建立新牌組」:照辦,不因為檔名和現有的牌組同名就改選那一副
   const pickedNew = useRef(false)
+  // 選了幾次檔案(兩種各自算):還在讀的時候又選了另一個,前一個讀完就不算了
+  const picks = useRef({ csv: 0, apkg: 0 })
   const [fileName, setFileName] = useState('')
   const [newDeckName, setNewDeckName] = useState('')
   const [withReverse, setWithReverse] = useState(false)
@@ -413,27 +413,50 @@ export default function ImportPage() {
     setDeckId(same?.id ?? 'new')
   }
 
+  const onCsvFile = async (file: File) => {
+    // 讀檔之前就算表單改了:匯入剛好在讀檔的空檔跑完,不能把目標切回上一副
+    formChanged()
+    setErrMsg('')
+    const pick = ++picks.current.csv
+    const current = () => pick === picks.current.csv && modeRef.current === 'csv'
+    let bytes: ArrayBuffer
+    try {
+      bytes = await file.arrayBuffer()
+    } catch (e) {
+      // 讀不到(還在雲端硬碟、選完又刪掉了):原本那份留著,檔名也不換
+      if (current()) setErrMsg(errorText(e))
+      return
+    }
+    if (!current()) return
+    setFileName(file.name)
+    applyFileName(file.name.replace(/\.(csv|tsv|txt)$/i, ''))
+    // Excel 存的 CSV 常是 Big5 / Shift_JIS / UTF-16:自動認出來,並說一聲
+    const { text: decoded, encoding } = decodeCsvBytes(bytes)
+    setEncodingNote(describeEncoding(encoding))
+    onTextLoaded(decoded)
+  }
+
   const onApkgFile = async (file: File) => {
     formChanged()
     setSummary(null)
     setErrMsg('')
     setApkg(null)
-    if (file.size > MAX_APKG_BYTES) {
-      setErrMsg(`檔案太大（${(file.size / 1024 / 1024).toFixed(0)} MB），目前上限 60 MB`)
-      return
-    }
+    setFileName(file.name)
     setParsing(true)
+    const pick = ++picks.current.apkg
+    const current = () => pick === picks.current.apkg
     try {
-      const result = await parseApkg(new Uint8Array(await file.arrayBuffer()))
+      const result = await parseApkg(file)
+      if (!current()) return
       if (result.notetypes.length === 0) throw new Error('這副牌組裡沒有可以匯入的單字')
       setApkg(result)
       selectNotetype(result, result.notetypes[0].id)
       // 解析可能好幾秒:這段期間換到別的分頁,就不去動那一頁的目標與名稱
       if (modeRef.current === 'apkg') applyFileName(result.deckName || file.name.replace(/\.(apkg|colpkg)$/i, ''))
     } catch (e) {
-      setErrMsg(errorText(e))
+      if (current() && modeRef.current === 'apkg') setErrMsg(errorText(e))
     } finally {
-      setParsing(false)
+      if (current()) setParsing(false)
     }
   }
 
@@ -628,19 +651,10 @@ export default function ImportPage() {
               <label className="file-pick">
                 {/* Excel 的「Unicode 文字」存成 .txt(tab 分隔),也一起收 */}
                 <input type="file" accept={mode === 'csv' ? '.csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain' : '.apkg,.colpkg'}
-                  onChange={async (e) => {
+                  onChange={(e) => {
                     const f = e.target.files?.[0]
                     e.target.value = '' // 清掉選檔紀錄,否則選同一個檔案第二次不會觸發
-                    if (!f) return
-                    setFileName(f.name)
-                    if (mode === 'apkg') { void onApkgFile(f); return }
-                    // 讀檔之前就算表單改了:匯入剛好在讀檔的空檔跑完,不能把目標切回上一副
-                    formChanged()
-                    applyFileName(f.name.replace(/\.(csv|tsv|txt)$/i, ''))
-                    // Excel 存的 CSV 常是 Big5 / Shift_JIS / UTF-16:自動認出來,並說一聲
-                    const { text: decoded, encoding } = decodeCsvBytes(await f.arrayBuffer())
-                    setEncodingNote(describeEncoding(encoding))
-                    onTextLoaded(decoded)
+                    if (f) void (mode === 'apkg' ? onApkgFile(f) : onCsvFile(f))
                   }} />
                 <span className="btn tinted">{mode === 'csv' ? <FileIcon size={18} /> : <UploadIcon size={18} />}
                   選擇{mode === 'csv' ? ' CSV ' : ' .apkg '}檔</span>
