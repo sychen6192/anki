@@ -2,7 +2,7 @@ import type { Table } from 'dexie'
 import { alignCards } from '../db/align'
 import { db, normalizeRow, withoutLocal, type Local, type LocalDeck } from '../db/db'
 import { stampAfter, stampInOrder } from '../db/stamp'
-import { PENDING_FOLD, readRekeyed, REKEYED, resolveRekeyed } from './space'
+import { PENDING_FOLD, readRekeyed, REKEYED, resetCursor, resolveRekeyed } from './space'
 import type { CardRecord, Deleted, NoteRecord, ReviewLogRecord, SettingRecord } from '../../shared/types'
 
 /** exportedAt:手機上兩步備份時拿同一個時間重新匯出一次,比對內容有沒有變(見設定頁) */
@@ -118,7 +118,7 @@ export async function importBackup(json: string): Promise<void> {
     await db.review_logs.clear()
     await db.review_logs.bulkAdd(as<Local<ReviewLogRecord>>(data.review_logs.map((r) => ({ ...r, dirty: 1 as const }))))
     await db.settings.clear(); await db.settings.bulkAdd(as<Local<SettingRecord>>(data.settings.map((r) => setting(r))))
-    await db.meta.delete('sync_cursor') // 下次同步全量重拉,restore-wins 讓還原內容覆蓋雲端與其他裝置
+    await resetCursor() // 下次同步全量重拉,restore-wins 讓還原內容覆蓋雲端與其他裝置
     await db.meta.delete(REKEYED) // 之前換過的 id 跟這份備份無關;還原後的同步撞到別的空間會重新記
     await db.meta.delete(PENDING_FOLD) // 還原成備份的樣子,不再去併之前合併時記下的牌組
   })

@@ -1,9 +1,9 @@
 import 'fake-indexeddb/auto'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { db } from '../src/db/db'
 import { createDeck, createNote, moveNote, setNoteSuspended, softDeleteDeck, softDeleteNote, updateNote } from '../src/db/repo'
-import { PULL_PAGE, reconcile, syncNow } from '../src/lib/sync'
-import { setSyncSpace } from '../src/lib/space'
+import { PULL_PAGE, reconcile, syncNow, type SyncResult } from '../src/lib/sync'
+import { clearLocalData, setSyncSpace } from '../src/lib/space'
 import type { CardRecord, NoteRecord } from '../shared/types'
 
 type Row = Record<string, any>
@@ -43,7 +43,9 @@ function makeServer(pageSize: number) {
     }
     return new Response(JSON.stringify(out))
   }) as typeof fetch
-  return { fetchFn, tables, requests, put, failOn(n: number) { failAt = n }, restored(at?: number) { restoredAt = at }, seq: () => seq }
+  return { fetchFn, tables, requests, put, failOn(n: number) { failAt = n }, restored(at?: number) { restoredAt = at }, seq: () => seq,
+    /** 沒照腳本還原:計數器退回去,沒留下還原的時間 */
+    rewind(n: number) { seq = n } }
 }
 
 const note = (id: string, deck: string, over: Partial<NoteRecord> = {}): NoteRecord => ({
@@ -134,6 +136,124 @@ describe('分頁下載', () => {
       expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
       expect(server.requests.slice(seen).map((r) => r.since > 0)).toEqual([true])
     }
+  })
+
+  describe('伺服器還原過,核對到一半又有別的同步開始(複習時每一兩分鐘一次)', () => {
+    /** 這台有 12 個字,伺服器還原到還沒有 n3 的時候 */
+    async function restoredServer() {
+      const server = makeServer(4)
+      server.put('decks', { id: 'd1', name: 'A', new_per_day: 20, updated_at: 1000, deleted: 0 })
+      for (let i = 0; i < 12; i++) server.put('notes', note(`n${i}`, 'd1'))
+      expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
+      server.tables.notes.delete('n3')
+      server.restored(100)
+      server.requests.length = 0
+      return server
+    }
+    afterEach(() => { vi.useRealTimers() })
+
+    it('讓先開始的那個做完,不會每次都從頭來(全部加起來超過一分鐘也一樣)', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() })
+      const server = await restoredServer()
+      const others: SyncResult[] = []
+      let nested = false
+      const fetchFn = (async (input: any, init?: any) => {
+        if (init?.method !== 'POST' && String(input).includes('since=') && server.requests.length > 0 && !nested) {
+          vi.setSystemTime(Date.now() + 40_000) // 網路很慢,一頁要抓 40 秒
+          nested = true
+          others.push(await syncNow(server.fetchFn))
+          nested = false
+        }
+        return server.fetchFn(input, init)
+      }) as typeof fetch
+      expect(await syncNow(fetchFn)).toEqual({ ok: true })
+      expect(others.length).toBeGreaterThan(2)
+      expect(others.every((r) => !r.ok && r.reason === 'busy')).toBe(true)
+      // 發現還原過的那一次,接著從頭一頁一頁拉完,每一頁只抓一次
+      expect(server.requests.map((r) => r.since)).toEqual([13, 0, 6, 10])
+      expect(server.tables.notes.has('n3')).toBe(true)
+    })
+
+    it('先開始的那個停住了(分頁關掉、網路卡死):一分鐘沒有進度就換人從頭做', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.now() })
+      const server = await restoredServer()
+      const stuck = (async (input: any, init?: any) => (
+        String(input).includes('since=6') ? new Promise<Response>(() => {}) : server.fetchFn(input, init)
+      )) as typeof fetch
+      void syncNow(stuck)
+      await vi.waitFor(async () => expect((await db.meta.get('sync_cursor'))?.value).toBe(6))
+      expect(await syncNow(server.fetchFn)).toMatchObject({ ok: false, reason: 'busy' })
+      vi.setSystemTime(Date.now() + 61_000)
+      expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
+      expect(server.tables.notes.has('n3')).toBe(true)
+    })
+
+    it('兩個同時發現還原過:只有一個從頭核對,晚收到回應的不會又把它歸零', async () => {
+      const server = makeServer(4)
+      server.put('decks', { id: 'd1', name: 'A', new_per_day: 20, updated_at: 1000, deleted: 0 })
+      for (let i = 0; i < 12; i++) server.put('notes', note(`n${i}`, 'd1'))
+      expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
+      // 直接用 wrangler 還原到只有前 9 個字的時候:每次都看得出計數器比這台的小
+      for (const id of ['n9', 'n10', 'n11']) server.tables.notes.delete(id)
+      server.rewind(10)
+      server.requests.length = 0
+      let arrive = () => {}
+      const late = syncNow((async (input: any, init?: any) => {
+        const res = await server.fetchFn(input, init)
+        if (String(input).includes('since=13')) await new Promise<void>((r) => { arrive = r })
+        return res
+      }) as typeof fetch)
+      await vi.waitFor(() => expect(server.requests).toHaveLength(1))
+      const first = syncNow((async (input: any, init?: any) => {
+        if (String(input).includes('since=5')) { arrive(); await late }
+        return server.fetchFn(input, init)
+      }) as typeof fetch)
+      expect(await first).toEqual({ ok: true })
+      expect(await late).toMatchObject({ ok: false, reason: 'busy' })
+      expect(server.requests.map((r) => r.since)).toEqual([13, 13, 0, 5, 9])
+      expect(server.tables.notes.size).toBe(12)
+    })
+
+    it.each([
+      ['清空這台重新下載', () => clearLocalData()],
+      ['換金鑰', () => setSyncSpace('otherkey')],
+    ])('核對到一半%s:之前那次不算數了,新的馬上開始', async (_, reset) => {
+      const server = await restoredServer()
+      let release = () => {}
+      const slow = (async (input: any, init?: any) => {
+        if (String(input).includes('since=6')) await new Promise<void>((r) => { release = r })
+        return server.fetchFn(input, init)
+      }) as typeof fetch
+      const first = syncNow(slow)
+      await vi.waitFor(async () => expect((await db.meta.get('sync_cursor'))?.value).toBe(6))
+      await reset()
+      expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
+      release()
+      await first
+      expect(await db.notes.count()).toBe(11)
+      // 之後照常
+      server.put('notes', note('n99', 'd1'))
+      expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
+      expect(await db.notes.count()).toBe(12)
+    })
+  })
+
+  it('今天的上傳額度用完了:別台的照樣拉下來,最後才說沒傳上去', async () => {
+    const server = makeServer(100)
+    const deck = await createDeck('A')
+    expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
+    server.put('notes', note('別台加的', deck.id))
+    await createNote(deck.id, { expression: '這台加的', reading: '', meaning: 'm', accent: '', reversed: false })
+    const limited = (async (input: any, init?: any) => (init?.method === 'POST'
+      ? new Response('{"error":"daily limit"}', { status: 429, headers: { 'retry-after': '40000' } })
+      : server.fetchFn(input, init))) as typeof fetch
+    expect(await syncNow(limited)).toMatchObject({ ok: false, error: expect.stringContaining('(daily limit)') })
+    expect(await db.notes.get('別台加的')).toBeDefined()
+    expect((await db.meta.get('sync_error'))?.value).toContain('(daily limit)')
+    // 隔天額度回來了:沒傳的補上去
+    expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
+    expect([...server.tables.notes.values()].map((n) => n.expression).sort()).toEqual(['別台加的', '這台加的'].sort())
+    expect(await db.meta.get('sync_error')).toBeUndefined()
   })
 
   it('牌組的墓碑和「字已經搬到別副」落在不同頁:搬走的字不會跟著牌組一起刪掉', async () => {

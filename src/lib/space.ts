@@ -24,6 +24,11 @@ export async function getSyncSpace(): Promise<string> {
   return typeof row?.value === 'string' ? row.value : ''
 }
 
+/** 要從頭核對(見 sync.ts 的 claimRecheck) */
+export const RECHECK = 'recheck_server'
+/** 下次同步從頭拉。正在核對的那次不算數了,不然新的要等它做完 */
+export const resetCursor = () => db.meta.bulkDelete(['sync_cursor', RECHECK])
+
 /** 清空本機五張資料表與同步游標,保留金鑰;之後重新同步取得該金鑰空間資料。 */
 export async function clearLocalData(): Promise<void> {
   await db.transaction('rw', [db.decks, db.notes, db.cards, db.review_logs, db.settings, db.meta], async () => {
@@ -32,7 +37,7 @@ export async function clearLocalData(): Promise<void> {
     await db.cards.clear()
     await db.review_logs.clear()
     await db.settings.clear()
-    await db.meta.delete('sync_cursor')
+    await resetCursor()
     await db.meta.delete(REKEYED)
     // 等著併的牌組(見 runPendingFold)留著:同一個空間重新下載回來之後照樣要併
   })
@@ -57,7 +62,7 @@ export async function setSyncSpace(key: string): Promise<void> {
     await db.cards.clear()
     await db.review_logs.clear()
     await db.settings.clear()
-    await db.meta.delete('sync_cursor')
+    await resetCursor()
     await db.meta.delete(LAST_SPACE) // 本機清空了,沒有哪一列還屬於之前的空間
     await db.meta.delete(REKEYED)
     await db.meta.delete(PENDING_FOLD)
@@ -233,7 +238,7 @@ export async function adoptSyncSpace(key: string, knownDeckIds?: ReadonlySet<str
     await db.cards.toCollection().modify({ dirty: 1 })
     await db.review_logs.toCollection().modify({ dirty: 1 })
     await db.settings.toCollection().modify({ dirty: 1, updated_at: 0 })
-    await db.meta.delete('sync_cursor')
+    await resetCursor()
     await db.meta.delete(LAST_SPACE)
     await db.meta.delete(CLOUD_DELETED)
     await db.meta.put({ key: 'sync_space', value: next })
@@ -395,7 +400,7 @@ export async function leaveSyncSpace(): Promise<void> {
   await db.transaction('rw', [db.meta], async () => {
     const cur = await db.meta.get('sync_space')
     if (typeof cur?.value === 'string' && cur.value !== '') await db.meta.put({ key: LAST_SPACE, value: cur.value })
-    await db.meta.delete('sync_cursor')
+    await resetCursor()
     // 等著併的牌組留著:回到同一個空間時照樣要併(見 adoptSyncSpace)
     // 不再連線,上次的同步錯誤也不再成立(不然導覽列紅點會一直掛著)
     await db.meta.delete('sync_error')
@@ -419,7 +424,7 @@ export async function forgetDeletedSpace(space: string, fromElsewhere: boolean):
     const cur = await db.meta.get('sync_space')
     if (cur?.value === space) {
       await db.meta.put({ key: 'sync_space', value: '' })
-      await db.meta.delete('sync_cursor')
+      await resetCursor()
       await db.meta.delete(PENDING_FOLD)
       // 不再連線,上次的同步錯誤也不再成立(不然導覽列紅點會一直掛著)
       await db.meta.delete('sync_error')

@@ -6,7 +6,7 @@ import type {
   SyncPush, SyncPullResponse, SyncPushResponse,
 } from '../../shared/types'
 import {
-  adoptSyncSpace, countUnsynced, forgetDeletedSpace, generateSyncKey, getLastSyncSpace, getSyncSpace, rekeyConflicts, runPendingFold,
+  adoptSyncSpace, countUnsynced, forgetDeletedSpace, generateSyncKey, getLastSyncSpace, getSyncSpace, RECHECK, rekeyConflicts, runPendingFold,
 } from './space'
 import { fetchWithRetry } from './http'
 
@@ -330,8 +330,25 @@ type PullOutcome = 'merged' | 'unsent' | 'switched' | 'moved'
 
 /** 上次看到的還原時間(見 shared/types.ts 的 SyncPullResponse.restored_at) */
 const RESTORED_AT = 'server_restored_at'
-/** 要從頭核對。做到一半斷線、關掉 App,下次再從頭來 —— 伺服器有哪些只記在記憶體裡 */
-const RECHECK = 'recheck_server'
+/** 核對這麼久沒有進度就當作沒有人在做(分頁關掉了、網路卡死) */
+const RECHECK_STALE_MS = 60_000
+
+/**
+ * 要從頭核對(RECHECK)、又沒有人在做的話,由這次同步來做('mine');別的同步正在做('busy')的話,這次不要拉。
+ * 做到一半斷線、關掉 App,下次再從頭來 —— 伺服器有哪些只記在記憶體裡。
+ * RECHECK 的值是正在核對的那次上次有進度的時間,0 = 沒有人在做。複習時每一兩分鐘就有一次新的同步,每次都從頭來的話,
+ * 資料多的人(幾萬列要抓半分鐘以上)背多久就核對不完多久,所以有人在做就讓他做完
+ */
+function claimRecheck(): Promise<'none' | 'mine' | 'busy'> {
+  return db.transaction('rw', db.meta, async () => {
+    const recheck = await db.meta.get(RECHECK)
+    if (recheck === undefined) return 'none'
+    if (Math.abs(Date.now() - Number(recheck.value)) < RECHECK_STALE_MS) return 'busy'
+    await db.meta.put({ key: RECHECK, value: Date.now() })
+    await db.meta.delete('sync_cursor')
+    return 'mine'
+  })
+}
 
 const SYNCED = [db.decks, db.notes, db.cards, db.review_logs, db.settings] as Table<{ dirty: 0 | 1 }, string>[]
 
@@ -345,7 +362,18 @@ const SYNCED = [db.decks, db.notes, db.cards, db.review_logs, db.settings] as Ta
  * 伺服器的資料庫從備份還原過就靠這個補齊(見 noteRestore)
  */
 async function pullOnce(space: string, fetchFn: typeof fetch): Promise<PullOutcome> {
-  if (await db.meta.get(RECHECK) !== undefined) await db.meta.delete('sync_cursor')
+  const claimed = await claimRecheck()
+  if (claimed === 'busy') return 'moved'
+  const recheck = { mine: claimed === 'mine' }
+  try {
+    return await pullPages(space, fetchFn, recheck)
+  } finally {
+    // 核對到一半停下來(斷線、游標被重設):下一次馬上可以接手,不必等一分鐘。做完的話這一列已經刪了
+    if (recheck.mine) await db.meta.update(RECHECK, { value: 0 }).catch(() => {})
+  }
+}
+
+async function pullPages(space: string, fetchFn: typeof fetch, recheck: { mine: boolean }): Promise<PullOutcome> {
   let onServer: Set<string> | null = null
   for (;;) {
     const since = Number((await db.meta.get('sync_cursor'))?.value ?? 0)
@@ -356,7 +384,10 @@ async function pullOnce(space: string, fetchFn: typeof fetch): Promise<PullOutco
     })
     if (!res.ok) throw await httpError('pull', res)
     const data: SyncPullResponse = await res.json()
-    if (await noteRestore(data, since) && since > 0) continue // 游標歸零了,從頭拉
+    if (await noteRestore(data, since)) {
+      recheck.mine = true
+      if (since > 0) continue // 游標歸零了,從頭拉
+    }
     const more = data.more === true // 舊版伺服器不分頁,一次給全部
     // 不會發生;真的發生的話,寧可報錯也不要一直抓同一頁
     if (more && !(data.seq > since)) throw new Error('pull failed: no progress')
@@ -372,6 +403,8 @@ async function pullOnce(space: string, fetchFn: typeof fetch): Promise<PullOutco
  */
 function noteRestore(data: SyncPullResponse, since: number): Promise<boolean> {
   return db.transaction('rw', [...SYNCED, db.meta], async () => {
+    // 游標動過了:別的同步先發現、已經從頭在核對。不要又把它歸零(併的時候會看到游標動過,回 'moved')
+    if (Number((await db.meta.get('sync_cursor'))?.value ?? 0) !== since) return false
     const seen = Number((await db.meta.get(RESTORED_AT))?.value ?? 0)
     const at = data.restored_at ?? seen // 沒有這一欄:沒還原過,或還沒更新的伺服器
     if (data.seq >= since && at === seen) return false
@@ -379,7 +412,7 @@ function noteRestore(data: SyncPullResponse, since: number): Promise<boolean> {
     await db.meta.delete('sync_cursor')
     // 還沒推過東西的(剛加入的裝置)沒有要補的,照一般的下載就好:中途斷線可以接著拉,不必從頭
     const sent = await Promise.all(SYNCED.map((t) => t.where('dirty').equals(0).limit(1).count()))
-    if (sent.some((n) => n > 0)) await db.meta.put({ key: RECHECK, value: 1 })
+    if (sent.some((n) => n > 0)) await db.meta.put({ key: RECHECK, value: Date.now() }) // 這次同步接著就做
     return true
   })
 }
@@ -422,6 +455,7 @@ function mergePage(
     if (more) {
       // 記著:全部拉完要整張表整理一次。中途斷線、關掉 App,下次接著拉完一樣會做
       if (changed) await db.meta.put({ key: RECONCILE_PENDING, value: 1 })
+      await db.meta.update(RECHECK, { value: Date.now() }) // 核對中的話:還有進度
     } else {
       if (await db.meta.get(RECONCILE_PENDING) !== undefined) {
         unsent = await reconcile() > 0
@@ -460,12 +494,17 @@ export async function syncNow(fetchFn: typeof fetch = fetch, opts?: { holdRecent
   }
   try {
     const holdLogsAfter = opts?.holdRecentLogs ? Date.now() - RECENT_LOG_HOLD_MS : undefined
-    await pushDirty(space, fetchFn, holdLogsAfter)
+    // 今天從這個網路上傳的額度用完了(可能是別人用掉的):別台的照樣拉下來,最後才回報沒傳上去
+    const overLimit = await pushDirty(space, fetchFn, holdLogsAfter).then(() => null, (e: unknown) => {
+      if (e instanceof Error && e.message.includes('(daily limit)')) return e
+      throw e
+    })
     // 游標被動過就用新的游標再拉一次(還原備份後的整理靠這次拉到的資料,不能少)
     let outcome: PullOutcome = 'moved'
     for (let attempt = 0; attempt < 3 && outcome === 'moved'; attempt++) outcome = await pullOnce(space, fetchFn)
     if (outcome === 'switched') return { ok: false, skipped: true, reason: 'switched' }
     if (outcome === 'moved') return { ok: false, skipped: true, reason: 'busy' }
+    if (overLimit !== null) throw overLimit
     await db.meta.delete('sync_error')
     // 帶著本機資料合併進空間後等著併的同名牌組(見 adoptSyncSpace):要等同步成功、空間的牌組都拉下來了
     // 才併得了 —— 合併當下那次同步失敗的話,就在之後第一次成功的同步做
