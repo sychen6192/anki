@@ -400,6 +400,7 @@ npx wrangler d1 execute anki-pwa --remote --file=scripts/accent-dict.sql
 - 伺服器存的只有推播位址、時間、時區和下一次的時刻(`reminders` 表),和同步金鑰、牌組沒有連在一起。
   API 是 `/api/reminder`(GET 拿公鑰、PUT 設定、DELETE 關掉),只收已知的推播服務(Google、Apple、Mozilla、Microsoft)的位址,不能拿來打別人的網站
 - 排程每五分鐘跑一次(`worker/reminders.ts`):照當地時間送,日光節約前後不會差一小時;推播服務忙線就下一次再送,晚了超過一小時就跳過那天。
+  上次有送到的先送,送不到的照上次失敗的時間排在後面、一次排程只試一次 —— 亂填的位址再多、哪一家的推播服務掛了,都不會讓別人等。
   結果寫在 log(`wrangler tail` 或 Cloudflare 後台,`"job":"reminders"`),只有次數,沒有位址
 - 簽章用的金鑰第一次有人用到時自己產生,存在 `push_keys` 表,不用設定。刪掉那一列等於換金鑰,大家下次打開 App 時會自動重新訂閱
 - **iPhone、iPad 要從主畫面打開的字卡才收得到**(iOS 16.4 起);在 Safari 裡打開時,開關是灰的並說明怎麼加到主畫面

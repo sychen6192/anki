@@ -14,6 +14,11 @@ const DAY = 86400_000
 const CHUNK = 40
 /** 一次排程最多送幾批(付費方案一次執行的上限是 1000 個)。設在同一刻的人很多時,剩下的五分鐘後接著送 */
 const MAX_CHUNKS = 22
+/** 推播服務都很慢時,一次排程跑到這裡就停:五分鐘後又有一次,而且跑太久會被平台中斷 */
+const MAX_RUN_MS = 4 * 60_000
+/** 同時送幾個:Workers 一次最多開 6 條連線,再多會排隊,排隊的時間也算進逾時裡 —— 前面幾個很慢,後面每個都跟著失敗 */
+const AT_ONCE = 6
+const TIMEOUT_MS = 10_000
 /** 晚了這麼久就跳過這一天:排程停擺之後恢復,半夜補送比漏掉一天還糟 */
 const LATE_MS = 60 * 60_000
 /** 裝置關機、沒網路時,推播服務最多留多久(秒)。超過就算了,不要隔天早上才跳出昨天的提醒 */
@@ -76,7 +81,8 @@ export function parseReminder(body: unknown): ReminderRequest | null {
 
 export async function saveReminder(db: D1Database, r: ReminderRequest, now = Date.now()): Promise<void> {
   const from = Math.min(Math.max(r.after ?? 0, now), now + 3 * DAY)
-  await db.prepare(`INSERT INTO reminders (endpoint, time, tz, next_at, updated_at) VALUES (?, ?, ?, ?, ?)
+  // failed_at 只有第一次寫:App 每天打開都會再設定一次,送不到的位址不會因此排回前面
+  await db.prepare(`INSERT INTO reminders (endpoint, time, tz, next_at, failed_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
     ON CONFLICT(endpoint) DO UPDATE SET time = excluded.time, tz = excluded.tz, next_at = excluded.next_at, updated_at = excluded.updated_at`)
     .bind(r.endpoint, r.time, r.tz, nextReminder(r.time, r.tz, from), now).run()
 }
@@ -126,12 +132,33 @@ async function vapid(keys: PushKeys, sign: CryptoKey, audience: string, now: num
   return `vapid t=${token}.${base64url(signature)}, k=${keys.public_key}`
 }
 
-interface Row { endpoint: string; time: string; tz: string; next_at: number }
+interface Row { endpoint: string; time: string; tz: string; next_at: number; failed_at: number }
 
-/** 一次改很多列的時間。合成一個查詢:免費方案一次執行的查詢數有上限 */
-const setNext = (db: D1Database, rows: [endpoint: string, next: number][]): D1PreparedStatement =>
-  db.prepare(`UPDATE reminders SET next_at = json_extract(j.value, '$[1]')
-    FROM json_each(?) AS j WHERE endpoint = json_extract(j.value, '$[0]')`).bind(JSON.stringify(rows))
+/**
+ * 改下一次的時間與 failed_at,回傳改到的位址。只改時間還是 from 的:這期間使用者改了時間、關掉提醒,
+ * 或上一次排程還沒跑完、已經拿去送了,都不能蓋掉。合成一個查詢:免費方案一次執行的查詢數有上限
+ */
+async function move(db: D1Database, rows: [endpoint: string, from: number, to: number, failed_at: number][]): Promise<Set<string>> {
+  if (rows.length === 0) return new Set()
+  const { results } = await db.prepare(`UPDATE reminders
+    SET next_at = json_extract(j.value, '$[2]'), failed_at = json_extract(j.value, '$[3]') FROM json_each(?) AS j
+    WHERE endpoint = json_extract(j.value, '$[0]') AND next_at = json_extract(j.value, '$[1]') RETURNING endpoint`)
+    .bind(JSON.stringify(rows)).all<{ endpoint: string }>()
+  return new Set(results.map((r) => r.endpoint))
+}
+
+/** 一次最多跑 size 個,結果照原本的順序 */
+async function pooled<T, R>(items: readonly T[], size: number, run: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = []
+  let next = 0
+  await Promise.all(Array.from({ length: size }, async () => {
+    while (next < items.length) {
+      const i = next++
+      out[i] = await run(items[i])
+    }
+  }))
+  return out
+}
 
 type Outcome =
   | 'sent'
@@ -144,7 +171,12 @@ type Outcome =
   /** 晚太久,跳過這一天 */
   | 'late'
 
-/** 送出到時間的提醒。回傳各種結果的次數(也寫進 log) */
+/**
+ * 送出到時間的提醒。回傳各種結果的次數(也寫進 log)。
+ *
+ * 上次有送到的先送(failed_at = 0),其餘照上次送不到的時間、久的在前;一個位址一次排程只試一次。
+ * 誰都能登記位址,送不到的(亂填的、那家推播服務掛了)再多,也不會排在收得到的人前面、讓他們等到隔天
+ */
 export async function sendReminders(
   db: D1Database, now = Date.now(), fetchFn: typeof fetch = fetch,
 ): Promise<Partial<Record<Outcome, number>>> {
@@ -157,19 +189,24 @@ export async function sendReminders(
   const send = async (row: Row): Promise<Outcome> => {
     const { origin, hostname } = new URL(row.endpoint)
     if (!auth.has(origin)) auth.set(origin, vapid(keys!, sign!, origin, now))
+    const abort = new AbortController()
+    const timer = setTimeout(() => abort.abort(), TIMEOUT_MS)
     let res: Response
+    let reason: string
     try {
       res = await fetchFn(row.endpoint, {
         method: 'POST',
         // 使用者自己選的時間,手機在省電模式也要準時(normal 會等到下次亮螢幕)
         headers: { Authorization: await auth.get(origin)!, TTL: String(TTL_SEC), Urgency: 'high' },
         redirect: 'manual',
-        signal: AbortSignal.timeout(10_000),
+        signal: abort.signal,
       })
+      reason = await res.text().catch(() => '')
     } catch {
       return 'retry'
+    } finally {
+      clearTimeout(timer)
     }
-    const reason = await res.text().catch(() => '')
     if (res.ok) return 'sent'
     if (res.status === 404 || res.status === 410) return 'gone'
     if (res.status === 429 || res.status >= 500) return 'retry'
@@ -178,9 +215,10 @@ export async function sendReminders(
     return 'rejected'
   }
 
-  for (let i = 0; i < MAX_CHUNKS; i++) {
-    const { results: due } = await db.prepare('SELECT endpoint, time, tz, next_at FROM reminders WHERE next_at <= ? ORDER BY next_at LIMIT ?')
-      .bind(now, CHUNK).all<Row>()
+  const started = Date.now()
+  for (let i = 0; i < MAX_CHUNKS && Date.now() - started < MAX_RUN_MS; i++) {
+    const { results: due } = await db.prepare(`SELECT endpoint, time, tz, next_at, failed_at FROM reminders
+      WHERE next_at <= ?1 AND failed_at < ?1 ORDER BY failed_at, next_at LIMIT ?2`).bind(now, CHUNK).all<Row>()
     if (due.length === 0) break
     if (keys === null) {
       keys = await savedPushKeys(db)
@@ -191,19 +229,22 @@ export async function sendReminders(
       }
       sign = await crypto.subtle.importKey('jwk', JSON.parse(keys.private_jwk), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign'])
     }
-    await setNext(db, due.map((r) => [r.endpoint, nextReminder(r.time, r.tz, now)])).run()
-    const outcomes = await Promise.all(due.map((r): Outcome | Promise<Outcome> => now - r.next_at > LATE_MS ? 'late' : send(r)))
+    const claims = due.map((r) => ({ ...r, to: nextReminder(r.time, r.tz, now) }))
+    const claimed = await move(db, claims.map((r) => [r.endpoint, r.next_at, r.to, r.failed_at]))
+    const mine = claims.filter((r) => claimed.has(r.endpoint))
+    const outcomes = await pooled(mine, AT_ONCE, async (r): Promise<Outcome> => now - r.next_at > LATE_MS ? 'late' : send(r))
     for (const o of outcomes) count[o] = (count[o] ?? 0) + 1
-    const gone = due.filter((_, j) => outcomes[j] === 'gone').map((r) => r.endpoint)
+    const gone = mine.filter((_, j) => outcomes[j] === 'gone').map((r) => r.endpoint)
     if (gone.length > 0) {
       await db.prepare('DELETE FROM reminders WHERE endpoint IN (SELECT value FROM json_each(?))').bind(JSON.stringify(gone)).run()
     }
-    // 把時間放回去,下次排程再送(晚超過 LATE_MS 就不送了)。這次就到這裡:下一批又會選到他們
-    const retry = due.filter((_, j) => outcomes[j] === 'retry')
-    if (retry.length > 0) {
-      await setNext(db, retry.map((r) => [r.endpoint, r.next_at])).run()
-      break
-    }
+    await move(db, mine.flatMap((r, j) => {
+      const o = outcomes[j]
+      if (o === 'sent') return r.failed_at === 0 ? [] : [[r.endpoint, r.to, r.to, 0]]
+      // 把時間放回去,下次排程再送(晚超過 LATE_MS 就不送了)
+      if (o === 'retry') return [[r.endpoint, r.to, r.next_at, now]]
+      return o === 'rejected' ? [[r.endpoint, r.to, r.to, now]] : []
+    }))
     if (due.length < CHUNK) break
   }
   if (Object.keys(count).length > 0) console.log(JSON.stringify({ level: 'info', job: 'reminders', ...count }))

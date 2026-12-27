@@ -2,8 +2,9 @@ import { createExecutionContext, createScheduledController, env, waitOnExecution
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import app from './index'
 import { cleanup } from './cleanup'
-import { nextReminder, sendReminders } from './reminders'
+import { nextReminder, removeReminder, saveReminder, sendReminders } from './reminders'
 
+const MIN = 60_000
 const DAY = 86400_000
 const TPE = 'Asia/Taipei'
 const at = (iso: string) => new Date(iso).getTime()
@@ -14,10 +15,13 @@ const google = (id: string) => `https://fcm.googleapis.com/fcm/send/${id}`
 const call = (method: string, body?: unknown, headers: Record<string, string> = {}) => app.request('https://cards.example/api/reminder', {
   method, headers: { 'content-type': 'application/json', ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
 }, env)
-const rows = async () => (await env.DB.prepare('SELECT endpoint, time, tz, next_at, updated_at FROM reminders ORDER BY endpoint')
-  .all<{ endpoint: string; time: string; tz: string; next_at: number; updated_at: number }>()).results
-const add = (endpoint: string, next_at: number, time = '20:00', updated_at = next_at) =>
-  env.DB.prepare('INSERT INTO reminders (endpoint, time, tz, next_at, updated_at) VALUES (?, ?, ?, ?, ?)').bind(endpoint, time, TPE, next_at, updated_at).run()
+const rows = async () => (await env.DB.prepare('SELECT * FROM reminders ORDER BY endpoint')
+  .all<{ endpoint: string; time: string; tz: string; next_at: number; failed_at: number; updated_at: number }>()).results
+/** 直接放一批進資料庫。failed_at = 0:上次有送到的 */
+const addAll = (endpoints: string[], next_at: number, failed_at = 0, time = '20:00', updated_at = next_at) =>
+  env.DB.prepare(`INSERT INTO reminders (endpoint, time, tz, next_at, failed_at, updated_at)
+    SELECT value, ?, ?, ?, ?, ? FROM json_each(?)`).bind(time, TPE, next_at, failed_at, updated_at, JSON.stringify(endpoints)).run()
+const add = (endpoint: string, next_at: number, time = '20:00', updated_at = next_at) => addAll([endpoint], next_at, 0, time, updated_at)
 
 interface Sent { url: string; init: RequestInit }
 /** 假的推播服務:照位址的結尾決定回什麼 */
@@ -199,13 +203,91 @@ describe('送出提醒', () => {
   })
 
   it('同一刻有很多人:一批一批送完,一次最多送 880 個,其餘下次接著送', async () => {
-    const many = Array.from({ length: 1000 }, (_, i) => google(`n${String(i).padStart(4, '0')}`))
-    await env.DB.prepare(`INSERT INTO reminders (endpoint, time, tz, next_at, updated_at)
-      SELECT value, '20:00', ?, ?, ? FROM json_each(?)`).bind(TPE, EIGHT_PM, EIGHT_PM, JSON.stringify(many)).run()
+    await addAll(Array.from({ length: 1000 }, (_, i) => google(`n${i}`)), EIGHT_PM)
     const { sent, fetchFn } = pushService()
     expect(await sendReminders(env.DB, EIGHT_PM, fetchFn)).toEqual({ sent: 880 })
     expect(await sendReminders(env.DB, EIGHT_PM + 5 * 60_000, fetchFn)).toEqual({ sent: 120 })
     expect(new Set(sent.map((s) => s.url)).size).toBe(1000)
+  })
+
+  it('送不到的位址再多(亂填的、那家推播服務掛了)也不擋別人:收得到的先送,每個壞的一次排程只試一次', async () => {
+    // 壞的排在一分鐘前,而且比一次能送的還多
+    await addAll(Array.from({ length: 900 }, (_, i) => `https://web.push.apple.com/${i}-offline`), EIGHT_PM - MIN, EIGHT_PM - DAY, '19:59')
+    const users = Array.from({ length: 100 }, (_, i) => google(`u${i}`))
+    await addAll(users, EIGHT_PM)
+    for (const day of [0, DAY]) {
+      const { sent, fetchFn } = pushService()
+      expect(await sendReminders(env.DB, EIGHT_PM + day + 2000, fetchFn)).toEqual({ sent: 100, retry: 780 })
+      expect(sent.slice(0, 100).map((s) => s.url).sort()).toEqual([...users].sort())
+      expect(new Set(sent.map((s) => s.url)).size).toBe(880)
+      // 壞的試到晚了一個小時為止(實際上每五分鐘一次),收得到的不會再收到第二次
+      for (const t of [5, 60, 65]) await sendReminders(env.DB, EIGHT_PM + day + t * MIN + 2000, fetchFn)
+      expect(sent.filter((s) => s.url.startsWith(google(''))).length).toBe(100)
+      expect((await rows()).every((r) => r.next_at > EIGHT_PM + day + DAY - 2 * MIN)).toBe(true)
+    }
+  })
+
+  it('剛設定的不插隊,也不會被一直失敗的擋住:照最近一次失敗的時間排;送到了就排回前面', async () => {
+    await addAll([google('ok')], EIGHT_PM, 0)
+    await addAll([google('bad-503')], EIGHT_PM - 2 * MIN, EIGHT_PM - DAY, '19:58')
+    // 今天才設定的:還不知道送不送得到
+    await saveReminder(env.DB, { endpoint: google('new'), time: '20:00', tz: TPE }, EIGHT_PM - 3 * 3600_000)
+    const names = (sent: Sent[]) => sent.map((s) => s.url.split('/').at(-1))
+    const first = pushService()
+    await sendReminders(env.DB, EIGHT_PM, first.fetchFn)
+    expect(names(first.sent)).toEqual(['ok', 'bad-503', 'new'])
+    expect((await rows()).map((r) => [r.endpoint.split('/').at(-1), r.failed_at])).toEqual([['bad-503', EIGHT_PM], ['new', 0], ['ok', 0]])
+    // App 每天打開都會再設定一次:一直失敗的不會因此排回前面
+    await saveReminder(env.DB, { endpoint: google('bad-503'), time: '19:58', tz: TPE }, EIGHT_PM + DAY - 3600_000)
+    const next = pushService()
+    await sendReminders(env.DB, EIGHT_PM + DAY, next.fetchFn)
+    expect(names(next.sent).sort()).toEqual(['bad-503', 'new', 'ok'])
+    expect(names(next.sent).at(-1)).toBe('bad-503')
+  })
+
+  it('正在送的時候改了時間、關掉提醒:沒送到的不會把舊的時間寫回去,關掉的也不會跑回來', async () => {
+    await addAll([google('moved'), google('off')], EIGHT_PM)
+    const fetchFn = (async (url: string) => {
+      if (url === google('moved')) await saveReminder(env.DB, { endpoint: url, time: '21:30', tz: TPE }, EIGHT_PM + 1000)
+      else await removeReminder(env.DB, url)
+      return new Response('', { status: 503 })
+    }) as unknown as typeof fetch
+    expect(await sendReminders(env.DB, EIGHT_PM + 1000, fetchFn)).toEqual({ retry: 2 })
+    expect(await rows()).toMatchObject([{ endpoint: google('moved'), time: '21:30', next_at: EIGHT_PM + 90 * MIN }])
+  })
+
+  it('上一次還沒送完、下一次排程又開始了:每個人只收到一次', async () => {
+    await addAll(Array.from({ length: 200 }, (_, i) => google(`n${i}`)), EIGHT_PM)
+    const { sent, fetchFn } = pushService()
+    const counts = await Promise.all([0, 1, 2].map((i) => sendReminders(env.DB, EIGHT_PM + i * 1000, fetchFn)))
+    expect(counts.reduce((n, c) => n + (c.sent ?? 0), 0)).toBe(200)
+    expect(new Set(sent.map((s) => s.url)).size).toBe(200)
+  })
+
+  it('一直沒有回應的十秒後放棄、下次再送。同時最多連 6 個(平台的上限),排在後面的從輪到它才開始算,不會跟著逾時', async () => {
+    const stuck = Array.from({ length: 6 }, (_, i) => google(`stuck${i}`))
+    await addAll(stuck, EIGHT_PM - MIN, 0, '19:59')
+    await addAll(Array.from({ length: 30 }, (_, i) => google(`n${i}`)), EIGHT_PM)
+    // 計時器:記下來,由測試決定什麼時候到
+    const timers = new Map<number, () => void>()
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((f: () => void, ms: number) => {
+      expect(ms).toBe(10_000)
+      timers.set(timers.size + 1, f)
+      return timers.size
+    }) as never)
+    vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((id: number) => { timers.set(id, () => {}) }) as never)
+    let open = 0
+    let most = 0
+    const fetchFn = ((url: string, init: RequestInit) => {
+      most = Math.max(most, ++open)
+      if (!stuck.includes(url)) { open--; return Promise.resolve(new Response(null, { status: 201 })) }
+      // 六個都卡住了、後面的還沒輪到:時間到
+      if (open === 6) queueMicrotask(() => { for (const f of [...timers.values()]) f() })
+      return new Promise((_, reject) => { init.signal!.addEventListener('abort', () => { open--; reject(init.signal!.reason) }) })
+    }) as unknown as typeof fetch
+    expect(await sendReminders(env.DB, EIGHT_PM, fetchFn)).toEqual({ retry: 6, sent: 30 })
+    expect(most).toBe(6)
+    expect((await rows()).filter((r) => r.next_at === EIGHT_PM - MIN).map((r) => r.endpoint)).toEqual(stuck)
   })
 
   it('五分鐘一次的排程送提醒,每天那次清理:30 天沒打開的刪掉', async () => {
