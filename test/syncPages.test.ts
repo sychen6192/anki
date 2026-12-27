@@ -1,0 +1,242 @@
+import 'fake-indexeddb/auto'
+import { beforeEach, describe, expect, it } from 'vitest'
+import { db } from '../src/db/db'
+import { createDeck, createNote, moveNote, setNoteSuspended, softDeleteDeck, softDeleteNote, updateNote } from '../src/db/repo'
+import { PULL_PAGE, reconcile, syncNow } from '../src/lib/sync'
+import { setSyncSpace } from '../src/lib/space'
+import type { CardRecord, NoteRecord } from '../shared/types'
+
+type Row = Record<string, any>
+const TABLES = ['decks', 'notes', 'cards', 'review_logs', 'settings'] as const
+
+/** 會分頁的假伺服器(規則同 worker/index.ts 的 GET /api/sync);pageSize 是它一頁給幾列 */
+function makeServer(pageSize: number) {
+  const tables: Record<string, Map<string, Row>> = Object.fromEntries(TABLES.map((t) => [t, new Map()]))
+  let seq = 0
+  const requests: { since: number; limit: string | null }[] = []
+  /** 第幾次 GET 要斷線(從 1 算) */
+  let failAt = 0
+  const put = (t: string, row: Row) => { tables[t].set(row.id, { ...row, server_seq: ++seq }) }
+  const fetchFn = (async (input: any, init?: any) => {
+    if (init?.method === 'POST') {
+      const body = JSON.parse(String(init.body))
+      for (const t of TABLES) {
+        for (const row of body[t] ?? []) {
+          const ex = tables[t].get(row.id)
+          if (t === 'review_logs' ? !ex : !ex || row.updated_at > ex.updated_at) put(t, row)
+        }
+      }
+      return new Response(JSON.stringify({ ok: true, skipped: [] }))
+    }
+    const q = new URL(String(input), 'http://x').searchParams
+    const since = Number(q.get('since'))
+    requests.push({ since, limit: q.get('limit') })
+    if (requests.length === failAt) return new Response('boom', { status: 500 })
+    const after = Object.fromEntries(TABLES.map((t) => [t, [...tables[t].values()]
+      .filter((r) => r.server_seq > since).sort((a, b) => a.server_seq - b.server_seq)]))
+    const full = TABLES.filter((t) => after[t].length > pageSize)
+    const end = full.length === 0 ? null : Math.min(...full.map((t) => after[t][pageSize - 1].server_seq))
+    const out: Row = { seq: end ?? seq, ...(end !== null ? { more: true } : {}) }
+    for (const t of TABLES) {
+      out[t] = after[t].filter((r) => end === null || r.server_seq <= end).map(({ server_seq: _s, ...rest }) => rest)
+    }
+    return new Response(JSON.stringify(out))
+  }) as typeof fetch
+  return { fetchFn, tables, requests, put, failOn(n: number) { failAt = n }, seq: () => seq }
+}
+
+const note = (id: string, deck: string, over: Partial<NoteRecord> = {}): NoteRecord => ({
+  id, deck_id: deck, expression: id, reading: '', meaning: 'm', accent: '', example: '', reversed: 0,
+  updated_at: 1000, deleted: 0, ...over,
+})
+const card = (id: string, noteId: string, deck: string, over: Partial<CardRecord> = {}): CardRecord => ({
+  id, note_id: noteId, deck_id: deck, direction: 'forward', due: 1, stability: 1, difficulty: 5, elapsed_days: 0,
+  scheduled_days: 0, learning_steps: 0, reps: 0, lapses: 0, state: 0, last_review: null, suspended: 0,
+  updated_at: 1000, deleted: 0, ...over,
+})
+const log = (id: string, cardId: string) => ({
+  id, card_id: cardId, rating: 3, state: 2, due: 1, stability: 1, difficulty: 5, elapsed_days: 0,
+  last_elapsed_days: 0, scheduled_days: 0, reviewed_at: 1000,
+})
+
+beforeEach(async () => {
+  await db.delete()
+  await db.open()
+  await setSyncSpace('testkey')
+})
+
+describe('分頁下載', () => {
+  it('一頁裝不下就接著拉到完;每頁都帶上次的游標與筆數上限', async () => {
+    const server = makeServer(3)
+    server.put('decks', { id: 'd1', name: 'A', new_per_day: 20, updated_at: 1000, deleted: 0 })
+    for (let i = 0; i < 10; i++) {
+      server.put('notes', note(`n${i}`, 'd1'))
+      server.put('cards', card(`c${i}`, `n${i}`, 'd1'))
+    }
+    for (let i = 0; i < 20; i++) server.put('review_logs', log(`l${i}`, `c${i % 10}`))
+    expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
+    expect(server.requests.length).toBeGreaterThan(5)
+    expect(server.requests.every((r) => r.limit === String(PULL_PAGE))).toBe(true)
+    // 每一頁都從上一頁停下來的地方接著拉
+    const cursors = server.requests.map((r) => r.since)
+    expect(cursors).toEqual([...cursors].sort((a, b) => a - b))
+    expect(new Set(cursors).size).toBe(cursors.length)
+    expect(await db.notes.count()).toBe(10)
+    expect(await db.cards.count()).toBe(10)
+    expect(await db.review_logs.count()).toBe(20)
+    expect((await db.meta.get('sync_cursor'))!.value).toBe(server.seq())
+    expect(await db.meta.get('last_sync_at')).toBeDefined()
+  })
+
+  it('中途斷線:併進來的留著、不算同步成功;下次從斷的那一頁接著拉', async () => {
+    const server = makeServer(4)
+    server.put('decks', { id: 'd1', name: 'A', new_per_day: 20, updated_at: 1000, deleted: 0 })
+    for (let i = 0; i < 12; i++) server.put('notes', note(`n${i}`, 'd1'))
+    server.failOn(2)
+    const first = await syncNow(server.fetchFn)
+    expect(first.ok).toBe(false)
+    const got = await db.notes.count()
+    expect(got).toBeGreaterThan(0)
+    expect(got).toBeLessThan(12)
+    expect(await db.meta.get('last_sync_at')).toBeUndefined()
+    const cursor = (await db.meta.get('sync_cursor'))!.value
+    const seen = server.requests.length
+    expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
+    expect(server.requests[seen].since).toBe(cursor)
+    expect(await db.notes.count()).toBe(12)
+  })
+
+  it('牌組的墓碑和「字已經搬到別副」落在不同頁:搬走的字不會跟著牌組一起刪掉', async () => {
+    const server = makeServer(1)
+    // 併牌組、或把字搬走之後刪掉舊牌組:墓碑先到,搬過去的字在後面幾頁
+    server.put('decks', { id: 'old', name: 'A', new_per_day: 20, updated_at: 1000, deleted: 0 })
+    server.put('notes', note('n1', 'old'))
+    server.put('cards', card('c1', 'n1', 'old'))
+    await syncNow(server.fetchFn)
+    server.put('decks', { id: 'old', name: 'A', new_per_day: 20, updated_at: 2000, deleted: 1 })
+    server.put('decks', { id: 'new', name: 'B', new_per_day: 20, updated_at: 2000, deleted: 0 })
+    server.put('notes', note('n1', 'new', { updated_at: 2000 }))
+    server.put('cards', card('c1', 'n1', 'new', { updated_at: 2000 }))
+    // 拉到一半斷線,下一次才拉完:中間不能先收斂
+    server.failOn(server.requests.length + 2)
+    expect((await syncNow(server.fetchFn)).ok).toBe(false)
+    expect((await db.decks.get('old'))!.deleted).toBe(1)
+    expect((await db.notes.get('n1'))!.deleted).toBe(0)
+    expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
+    expect(await db.notes.get('n1')).toMatchObject({ deck_id: 'new', deleted: 0, dirty: 0 })
+    expect(await db.cards.get('c1')).toMatchObject({ deck_id: 'new', deleted: 0, dirty: 0 })
+  })
+
+  it('牌組刪掉、字沒有搬走的,分很多頁拉完之後照樣一起收掉(中途斷線也不會漏)', async () => {
+    const server = makeServer(1)
+    server.put('decks', { id: 'd1', name: 'A', new_per_day: 20, updated_at: 1000, deleted: 0 })
+    server.put('notes', note('n1', 'd1'))
+    server.put('cards', card('c1', 'n1', 'd1'))
+    await syncNow(server.fetchFn)
+    // 別台刪了牌組;另一台同時改了底下的字(比較新,贏過墓碑)
+    server.put('decks', { id: 'd1', name: 'A', new_per_day: 20, updated_at: 2000, deleted: 1 })
+    server.put('notes', note('n1', 'd1', { updated_at: 3000, meaning: '改過' }))
+    server.put('settings', { id: 'x', value: '{}', updated_at: 1, deleted: 0 })
+    server.put('settings', { id: 'y', value: '{}', updated_at: 1, deleted: 0 })
+    server.failOn(server.requests.length + 2)
+    expect((await syncNow(server.fetchFn)).ok).toBe(false)
+    expect((await db.notes.get('n1'))!.deleted).toBe(0) // 還沒拉完,先不收斂
+    // 之後拉到的頁只剩設定,沒有牌組與字 —— 靠記下來的旗標知道還欠一次收斂
+    expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
+    expect((await db.notes.get('n1'))!.deleted).toBe(1)
+    expect((await db.cards.get('c1'))!.deleted).toBe(1)
+  })
+
+  it('舊版伺服器不分頁(沒有 more):一次拿完就好', async () => {
+    const server = makeServer(1000)
+    server.put('decks', { id: 'd1', name: 'A', new_per_day: 20, updated_at: 1000, deleted: 0 })
+    expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
+    expect(server.requests.length).toBe(1)
+  })
+
+  it('伺服器說還有下一頁、游標卻沒前進:報錯,不會一直抓同一頁', async () => {
+    let n = 0
+    const stuck = (async () => {
+      if (++n > 5) throw new Error('抓太多次')
+      return new Response(JSON.stringify({ decks: [], notes: [], cards: [], review_logs: [], settings: [], seq: 0, more: true }))
+    }) as unknown as typeof fetch
+    const r = await syncNow(stuck)
+    expect(r.ok).toBe(false)
+    expect(n).toBe(1)
+  })
+})
+
+describe('整批合併', () => {
+  it('還沒更新的伺服器沒有例句欄位:本機的例句不會被洗掉;新的字補空字串', async () => {
+    const server = makeServer(1000)
+    const deck = await createDeck('A')
+    const n = await createNote(deck.id, { expression: '犬', reading: 'いぬ', meaning: '狗', reversed: false, accent: '', example: '犬がいる。' })
+    await syncNow(server.fetchFn)
+    const { example: _e, server_seq: _s, ...bare } = server.tables.notes.get(n.id)!
+    server.put('notes', { ...bare, meaning: '小狗', updated_at: Date.now() + 60_000 })
+    const { example: _e2, ...fresh } = note('other', deck.id)
+    server.put('notes', fresh)
+    await syncNow(server.fetchFn)
+    expect(await db.notes.get(n.id)).toMatchObject({ meaning: '小狗', example: '犬がいる。', dirty: 0 })
+    expect((await db.notes.get('other'))!.example).toBe('')
+  })
+
+  it('本機還沒推上去的複習紀錄,別的分頁先推過了:不動它的 dirty', async () => {
+    const server = makeServer(1000)
+    await db.review_logs.add({ ...log('l1', 'c1'), dirty: 1 })
+    server.put('review_logs', log('l1', 'c1'))
+    server.put('review_logs', log('l2', 'c1'))
+    const pullOnly = ((input: any, init?: any) => (init?.method === 'POST'
+      ? Promise.resolve(new Response(JSON.stringify({ ok: true, skipped: ['l1'] }))) : server.fetchFn(input, init))) as typeof fetch
+    await syncNow(pullOnly)
+    expect((await db.review_logs.get('l1'))!.dirty).toBe(1)
+    expect((await db.review_logs.get('l2'))!.dirty).toBe(0)
+  })
+})
+
+describe('只查動到的字也收斂得乾淨', () => {
+  // 固定種子的亂數:兩台各自亂改一通再輪流同步,每次同步完整張表再查一遍都不該還有東西要修
+  it.each([1, 2, 3, 4, 5, 6])('兩台亂改之後,同步完沒有殘骸(種子 %i)', async (seed) => {
+    let x = seed * 7919
+    const rand = () => { x = (x * 1103515245 + 12345) & 0x7fffffff; return x / 0x7fffffff }
+    const pick = <T,>(xs: T[]): T | undefined => xs[Math.floor(rand() * xs.length)]
+    const server = makeServer(5)
+    // 一台一份本機資料:換台就把整個資料庫的內容存起來、換成另一台的
+    const devices: Record<string, unknown[]>[] = [{}, {}]
+    const load = async (d: number) => {
+      for (const t of db.tables) { await t.clear(); await t.bulkPut((devices[d][t.name] ?? []) as never[]) }
+      if (!(await db.meta.get('sync_space'))) await db.meta.put({ key: 'sync_space', value: 'testkey' })
+    }
+    const save = async (d: number) => { for (const t of db.tables) devices[d][t.name] = await t.toArray() }
+    const mutate = async () => {
+      const decks = await db.decks.filter((d) => !d.deleted).toArray()
+      const notes = await db.notes.filter((n) => !n.deleted).toArray()
+      const deck = pick(decks)
+      const n = pick(notes)
+      const r = rand()
+      if (deck === undefined || r < 0.1) await createDeck(`D${Math.floor(rand() * 99)}`)
+      else if (n === undefined || r < 0.4) await createNote(deck.id, { expression: 'w', reading: '', meaning: 'm', reversed: rand() < 0.3, accent: '' })
+      else if (r < 0.55) await updateNote(n.id, { reversed: true })
+      else if (r < 0.65) await updateNote(n.id, { reversed: false, meaning: 'x' })
+      else if (r < 0.75) await moveNote(n.id, deck.id)
+      else if (r < 0.85) await softDeleteNote(n.id)
+      else if (r < 0.92) await setNoteSuspended(n.id, 2)
+      else await softDeleteDeck(deck.id)
+    }
+    for (let round = 0; round < 8; round++) {
+      const d = round % 2
+      await load(d)
+      for (let i = 0; i < 6; i++) await mutate()
+      expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
+      const before = await db.cards.where('dirty').equals(1).count()
+      // 整張表看一遍:沒有東西要修
+      expect(await reconcile()).toBe(0)
+      expect(await db.cards.where('dirty').equals(1).count()).toBe(before)
+      await save(d)
+    }
+    // 兩台再各同步兩次就會一模一樣
+    for (const d of [0, 1, 0, 1]) { await load(d); await syncNow(server.fetchFn); await save(d) }
+    const view = (rows: unknown[]) => (rows as { id: string }[]).sort((a, b) => (a.id < b.id ? -1 : 1))
+    for (const t of ['decks', 'notes', 'cards']) expect(view(devices[0][t]), t).toEqual(view(devices[1][t]))
+  })
+})

@@ -96,7 +96,8 @@ const limit = (name: LimiterName, retryAfterSec: number): MiddlewareHandler<{ Bi
 
 const TABLE_COLS = {
   decks: ['id', 'name', 'new_per_day', 'updated_at', 'deleted', 'namespace'],
-  notes: ['id', 'deck_id', 'expression', 'reading', 'meaning', 'accent', 'reversed', 'updated_at', 'deleted', 'namespace'],
+  notes: ['id', 'deck_id', 'expression', 'reading', 'meaning', 'accent', 'example', 'reversed', 'updated_at', 'deleted',
+    'namespace'],
   cards: ['id', 'note_id', 'deck_id', 'direction', 'due', 'stability', 'difficulty',
     'elapsed_days', 'scheduled_days', 'learning_steps', 'reps', 'lapses', 'state',
     'last_review', 'suspended', 'updated_at', 'deleted', 'namespace'],
@@ -105,12 +106,12 @@ const TABLE_COLS = {
   settings: ['id', 'value', 'updated_at', 'deleted', 'namespace'],
 } as const
 
-// 舊 client 不會送 accent / suspended;缺的欄位補預設值(兩欄都是 NOT NULL)。
+// 後來才加的欄位:舊 client 推上來的列沒有。新的一列補預設值(這幾欄都是 NOT NULL);
+// 已經有的那一列則留著原本的值不動(見 buildRowStatements)—— 手機還沒更新的人改了一個字,
+// 不該把電腦上寫好的例句洗掉、把標成「已經會了」的卡放回佇列。
 // 其餘欄位缺值仍走 null(例如 cards.last_review 本來就可 null)。
-// 代價:舊 client 評分一張卡會把它的 suspended 洗回 0 —— 與 accent 同一個已接受的邊角,
-// 只在各裝置版本不一致的期間發生。
 const COL_DEFAULTS: Partial<Record<TableName, Record<string, unknown>>> = {
-  notes: { accent: '' },
+  notes: { accent: '', example: '' },
   cards: { suspended: 0 },
 }
 
@@ -165,7 +166,9 @@ function buildRowStatements(
   // updated. Existing id with older/equal updated_at -> WHERE clause false, DO
   // UPDATE is skipped, row is left untouched (LWW: 較舊或同時間戳忽略).
   // 別的空間的同 id 列也不動(不搬走)。
-  const updateSet = cols.map((c) => `${c} = excluded.${c}`).concat('server_seq = excluded.server_seq').join(', ')
+  // 推上來的列沒有的欄位(舊 client 不認得的)不更新:留著空間裡原本的值
+  const updateSet = cols.filter((c) => row[c] !== undefined || COL_DEFAULTS[table]?.[c] === undefined)
+    .map((c) => `${c} = excluded.${c}`).concat('server_seq = excluded.server_seq').join(', ')
   const write = db.prepare(`
     INSERT INTO ${table} (${allCols.join(', ')}) VALUES (${colPlaceholders}, ${SEQ_EXPR})
     ON CONFLICT(id) DO UPDATE SET ${updateSet}
@@ -474,26 +477,53 @@ app.get('/api/sync/summary', limit('SUMMARY_LIMITER', 60), async (c) => {
   return c.json({ decks: results.filter((r) => !r.deleted).length, ids: results.map((r) => r.id) })
 })
 
+/** 一頁最多幾列:回應不會大到 Worker 或手機吃不下(複習紀錄一直累積,十萬筆就是三十幾 MB) */
+const MAX_PULL_ROWS = 5_000
+
+/**
+ * 拉 since 之後的變更。帶 limit 就分頁:照 server_seq(每一列都不同、全部的表共用一個計數器)切,
+ * 一次回「seq 最小的那一段」—— 五張表裡 seq ≤ 這一頁終點的列全部都在,more: true 時從 seq 接著拉。
+ * 沒帶 limit 的舊 client 照舊一次拿全部。
+ */
 app.get('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
   const since = Number(c.req.query('since') ?? '0')
   if (Number.isNaN(since) || since < 0) return c.json({ error: 'invalid since' }, 400)
+  const wanted = c.req.query('limit')
+  const size = wanted === undefined ? null : Math.min(Number(wanted), MAX_PULL_ROWS)
+  if (size !== null && !(Number.isInteger(size) && size >= 1)) return c.json({ error: 'invalid limit' }, 400)
   const checked = await checkSpace(c)
   if (checked instanceof Response) return checked
   const space = checked
   const db = c.env.DB
-  const pullTable = async <T>(table: TableName): Promise<T[]> => {
-    const res = await db.prepare(`SELECT * FROM ${table} WHERE namespace = ? AND server_seq > ?`)
-      .bind(space, since).all<T & { server_seq: number; namespace: string }>()
-    return res.results.map(({ server_seq: _s, namespace: _n, ...rest }) => rest as unknown as T)
-  }
+  // 計數器要在讀資料之前先讀:讀的期間別台又推了東西,這次沒讀到的下次還拉得到
   const seqRow = await db.prepare("SELECT value FROM meta WHERE key = 'seq'").first<{ value: number }>()
+  type Row = Record<string, unknown> & { server_seq: number; namespace: string }
+  const read = async (table: TableName): Promise<Row[]> => {
+    const sql = `SELECT * FROM ${table} WHERE namespace = ? AND server_seq > ?`
+    const res = await (size === null
+      ? db.prepare(sql).bind(space, since)
+      // 多讀一列才知道後面還有沒有
+      : db.prepare(`${sql} ORDER BY server_seq LIMIT ?`).bind(space, since, size + 1)
+    ).all<Row>()
+    return res.results
+  }
+  const rows = {} as Record<TableName, Row[]>
+  for (const t of SPACE_TABLES) rows[t] = await read(t)
+  // 有哪張表裝不下:這一頁到「最早裝不下的那張表」的第 size 列為止,別張表在那之後的也留給下一頁 ——
+  // 游標只有一個,一頁裡不能有的表拉到前面、有的還在後面
+  const full = SPACE_TABLES.filter((t) => size !== null && rows[t].length > size)
+  const end = full.length === 0 ? null : Math.min(...full.map((t) => rows[t][size! - 1].server_seq))
+  const page = <T>(table: TableName): T[] => rows[table]
+    .filter((r) => end === null || r.server_seq <= end)
+    .map(({ server_seq: _s, namespace: _n, ...rest }) => rest as unknown as T)
   const resp: SyncPullResponse = {
-    decks: await pullTable<DeckRecord>('decks'),
-    notes: await pullTable<NoteRecord>('notes'),
-    cards: await pullTable<CardRecord>('cards'),
-    review_logs: await pullTable<ReviewLogRecord>('review_logs'),
-    settings: (await pullTable<SettingRecord>('settings')).map((s) => ({ ...s, id: settingClientId(space, s.id) })),
-    seq: seqRow!.value,
+    decks: page<DeckRecord>('decks'),
+    notes: page<NoteRecord>('notes'),
+    cards: page<CardRecord>('cards'),
+    review_logs: page<ReviewLogRecord>('review_logs'),
+    settings: page<SettingRecord>('settings').map((s) => ({ ...s, id: settingClientId(space, s.id) })),
+    seq: end ?? seqRow!.value,
+    ...(end !== null ? { more: true as const } : {}),
   }
   return c.json(resp)
 })

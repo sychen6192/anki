@@ -4,6 +4,29 @@ import type { DeckRecord, NoteRecord, CardRecord, ReviewLogRecord, SettingRecord
 export type Local<T> = T & { dirty: 0 | 1 }
 export interface MetaRow { key: string; value: number | string }
 
+/** 後來才加的欄位與它的預設值:舊資料、舊備份、還沒更新的伺服器都可能沒有 */
+const ROW_DEFAULTS = {
+  notes: { accent: '', example: '', reversed: 0, deleted: 0 },
+  cards: { suspended: 0, deleted: 0 },
+} as const
+
+/**
+ * 補上缺的欄位(型別不對也當成沒有);都有就原樣傳回同一個物件。
+ * 進到本機資料庫的列都要過這一關:缺了 suspended 或 deleted 的卡不會出現在複合索引裡,
+ * 等於從佇列上無聲消失。
+ */
+export function normalizeRow<T extends object>(table: 'notes' | 'cards', row: T): T {
+  const defaults: Record<string, string | number> = ROW_DEFAULTS[table]
+  const r = row as Record<string, unknown>
+  let out: Record<string, unknown> | null = null
+  for (const [key, value] of Object.entries(defaults)) {
+    if (typeof r[key] === typeof value) continue
+    out ??= { ...r }
+    out[key] = value
+  }
+  return (out ?? row) as T
+}
+
 export class AppDB extends Dexie {
   decks!: Table<Local<DeckRecord>, string>
   notes!: Table<Local<NoteRecord>, string>
@@ -55,6 +78,27 @@ export class AppDB extends Dexie {
       await tx.table('cards').toCollection().modify((c: { suspended?: number }) => {
         if (typeof c.suspended !== 'number') c.suspended = 0
       })
+    })
+    // v5:notes.example(例句),以及三組複合索引。索引是給畫面的查詢用的(見 queries.ts):
+    // 卡片與紀錄會一直長,首頁與複習只讀需要的列,不把整張表撈出來。
+    // 複合索引裡任何一格缺值,那一列就不在索引裡 —— 等於從畫面上消失。所以缺的一律補上,
+    // 從伺服器或備份進來的列也一樣(normalizeRow)
+    this.version(5).stores({
+      decks: 'id, dirty',
+      notes: 'id, deck_id, dirty, [deck_id+deleted]',
+      cards: 'id, note_id, deck_id, due, dirty, lapses, [deck_id+deleted+suspended+state+due]',
+      review_logs: 'id, card_id, reviewed_at, dirty, [state+rating+reviewed_at]',
+      settings: 'id, dirty',
+      meta: 'key',
+    }).upgrade(async (tx) => {
+      // 傳回 false = 這一列不用寫(卡片幾乎都已經齊全,不必整張表重寫一遍)
+      const fill = (table: 'notes' | 'cards') => tx.table(table).toCollection().modify((row: object, ref) => {
+        const fixed = normalizeRow(table, row)
+        if (fixed === row) return false
+        ref.value = fixed
+      })
+      await fill('notes')
+      await fill('cards')
     })
   }
 }

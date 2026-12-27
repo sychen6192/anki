@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { errorText } from '../lib/syncText'
 import { db } from '../db/db'
+import { liveCardsOf, liveNotesOf, todayReviewLogs } from '../db/queries'
 import { sortDecks } from '../lib/deckOrder'
 import {
   createNote, enableReverseCards, moveNote, restoreCardsSuspended, restoreNote, setNotesSuspendedUndoable,
@@ -94,20 +95,14 @@ export default function DeckDetail() {
   const toast = useToast()
   // 找不到(舊連結、清空重新下載之後按上一頁)是 null,和「還在讀」的 undefined 分開
   const deck = useLiveQuery(async () => (await db.decks.get(deckId!)) ?? null, [deckId])
-  const notes = useLiveQuery(
-    () => db.notes.where('deck_id').equals(deckId!).filter((n) => !n.deleted).toArray(), [deckId],
-  )
+  const notes = useLiveQuery(() => liveNotesOf(deckId!).toArray(), [deckId])
   // 列表每行的狀態標籤要看卡片;搬移牌組的下拉要牌組列表
-  const deckCards = useLiveQuery(
-    () => db.cards.where('deck_id').equals(deckId!).filter((c) => !c.deleted).toArray(), [deckId],
-  )
+  const deckCards = useLiveQuery(() => liveCardsOf(deckId!).toArray(), [deckId])
   const [wakeAt, setWakeAt] = useState<number | null>(null)
   const now = useNow(wakeAt)
   const dayStart = startOfToday(now)
   useEffect(() => { setWakeAt(nextLearningDue(deckCards, now, LEARN_AHEAD_MS)) }, [deckCards, now])
-  const todayLogs = useLiveQuery(
-    () => db.review_logs.where('reviewed_at').aboveOrEqual(dayStart).toArray(), [dayStart],
-  )
+  const todayLogs = useLiveQuery(() => todayReviewLogs(dayStart), [dayStart])
   const allDecks = useLiveQuery(async () => sortDecks(await db.decks.filter((d) => !d.deleted).toArray()), [])
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState<SortKey>('added-desc')

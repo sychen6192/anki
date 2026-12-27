@@ -19,6 +19,20 @@ export function dayStart(ts: number): number {
 /** 前一天的起點 */
 export const prevDayStart = (start: number): number => dayStart(start - 1)
 
+/** 後一天的起點;用日期加一天而不是加 24 小時,遇到日光節約也對 */
+export function nextDayStart(start: number): number {
+  const d = new Date(start)
+  d.setDate(d.getDate() + 1)
+  return d.getTime()
+}
+
+/** 最近 days 天(含今天)每天的起點,由舊到新 */
+export function lastDayStarts(today: number, days: number): number[] {
+  const out = [today]
+  while (out.length < days) out.push(prevDayStart(out[out.length - 1]))
+  return out.reverse()
+}
+
 /** 連續複習天數。今天複習過就從今天起算;還沒的話從昨天往回數(今天不算斷)。 */
 export function streakDays(timestamps: number[], todayStart: number): number {
   const days = new Set(timestamps.map(dayStart))

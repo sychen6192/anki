@@ -95,8 +95,8 @@ describe('dedupeRows', () => {
 describe('exportCsv', () => {
   it('輸出 單字,讀音,意思,重音 表頭並跳過墓碑', () => {
     const notes = [
-      { id: '1', deck_id: 'd', expression: '犬', reading: 'いぬ', meaning: '狗', accent: '2', reversed: 0, updated_at: 0, deleted: 0 },
-      { id: '2', deck_id: 'd', expression: '猫', reading: 'ねこ', meaning: '貓', accent: '', reversed: 0, updated_at: 0, deleted: 1 },
+      { id: '1', deck_id: 'd', expression: '犬', reading: 'いぬ', meaning: '狗', accent: '2', example: '', reversed: 0, updated_at: 0, deleted: 0 },
+      { id: '2', deck_id: 'd', expression: '猫', reading: 'ねこ', meaning: '貓', accent: '', example: '', reversed: 0, updated_at: 0, deleted: 1 },
     ] satisfies NoteRecord[]
     const csv = exportCsv(notes)
     // 開頭有 BOM(給 Excel 認 UTF-8),自己的匯入照樣讀得懂

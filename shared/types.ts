@@ -7,6 +7,8 @@ export interface NoteRecord {
   id: string; deck_id: string
   expression: string; reading: string; meaning: string; reversed: 0 | 1
   accent: string
+  /** 例句(選填,可以多行:日文一行、翻譯一行)。舊 client 推上來的列沒有這欄,伺服器會留著原本的 */
+  example: string
   updated_at: number; deleted: 0 | 1
 }
 
@@ -47,7 +49,8 @@ export interface SyncPush {
   settings?: SettingRecord[]
 }
 
-export type SyncPullResponse = SyncPush & { settings: SettingRecord[]; seq: number }
+/** more:後面還有,從 seq 接著拉(分頁時才有;舊版伺服器一次給全部) */
+export type SyncPullResponse = SyncPush & { settings: SettingRecord[]; seq: number; more?: true }
 
 /** 會撞到別的空間的資料表(設定表的 id 在伺服器上帶空間前綴,不會撞) */
 export type ConflictTable = 'decks' | 'notes' | 'cards' | 'review_logs'

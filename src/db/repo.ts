@@ -2,7 +2,11 @@ import { db, type Local } from './db'
 import type { CardRecord, CardSuspended, DeckRecord, NoteRecord, ReviewLogRecord } from '../../shared/types'
 import { newCardFields, type FsrsFields } from '../lib/fsrs'
 
-export interface NoteInput { expression: string; reading: string; meaning: string; reversed: boolean; accent: string }
+export interface NoteInput {
+  expression: string; reading: string; meaning: string; reversed: boolean; accent: string
+  /** 例句,選填 */
+  example?: string
+}
 
 const now = () => Date.now()
 
@@ -42,7 +46,7 @@ export async function createNote(deckId: string, input: NoteInput): Promise<Note
   const note: Local<NoteRecord> = {
     id: crypto.randomUUID(), deck_id: deckId,
     expression: input.expression.trim(), reading: input.reading.trim(), meaning: input.meaning.trim(),
-    accent: input.accent.trim(),
+    accent: input.accent.trim(), example: (input.example ?? '').trim(),
     reversed: input.reversed ? 1 : 0, updated_at: t, deleted: 0, dirty: 1,
   }
   await db.transaction('rw', [db.notes, db.cards], async () => {
@@ -59,7 +63,7 @@ export async function createNotes(deckId: string, inputs: NoteInput[]): Promise<
   const notes: Local<NoteRecord>[] = inputs.map((input, i) => ({
     id: crypto.randomUUID(), deck_id: deckId,
     expression: input.expression.trim(), reading: input.reading.trim(), meaning: input.meaning.trim(),
-    accent: input.accent.trim(),
+    accent: input.accent.trim(), example: (input.example ?? '').trim(),
     reversed: input.reversed ? 1 : 0, updated_at: t + i, deleted: 0, dirty: 1,
   }))
   const cards = notes.flatMap((n) => n.reversed
@@ -89,6 +93,7 @@ export async function updateNote(id: string, patch: Partial<NoteInput>): Promise
       reading: (patch.reading ?? note.reading).trim(),
       meaning: (patch.meaning ?? note.meaning).trim(),
       accent: (patch.accent ?? note.accent).trim(),
+      example: (patch.example ?? note.example ?? '').trim(),
       reversed, updated_at: t, dirty: 1,
     })
     const cardsOfNote = await db.cards.where('note_id').equals(id).toArray()

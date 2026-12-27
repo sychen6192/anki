@@ -1,4 +1,4 @@
-import { db, type Local } from '../db/db'
+import { db, normalizeRow, type Local } from '../db/db'
 import { PENDING_FOLD, readRekeyed, REKEYED, resolveRekeyed } from './space'
 import type { CardRecord, DeckRecord, NoteRecord, ReviewLogRecord, SettingRecord } from '../../shared/types'
 
@@ -89,11 +89,10 @@ export async function importBackup(json: string): Promise<void> {
   // review_logs 是不可變事件(以 id 冪等去重,不走 LWW),不重蓋時間戳。
   const withDirty = (r: object) => ({ ...r, dirty: 1 as const, updated_at: now })
   const withDirtyOnly = (r: object) => ({ ...r, dirty: 1 as const })
-  // 舊備份(pitch-accent 功能之前匯出)的 note 沒有 accent 欄,匯入時補成 ''
-  // 以符合 NoteRecord.accent 的必填 string 型別(見 design spec:匯入舊備份缺 accent 時補 '')。
-  const withDirtyNote = (r: { accent?: string }) => ({ ...r, accent: r.accent ?? '', dirty: 1 as const, updated_at: now })
-  // 同理,suspended 之前匯出的備份沒這欄,補 0(學習中)
-  const withDirtyCard = (r: { suspended?: number }) => ({ ...r, suspended: r.suspended ?? 0, dirty: 1 as const, updated_at: now })
+  // 舊備份沒有後來才加的欄位(重音、例句、已會/先不學…):補上預設值。缺了不只是顯示的問題 ——
+  // 少一格的卡片不在索引裡,佇列會看不到它(見 db.ts 的 normalizeRow)
+  const withDirtyNote = (r: object) => normalizeRow('notes', withDirty(r))
+  const withDirtyCard = (r: object) => normalizeRow('cards', withDirty(r))
   // parseBackup 已擋掉最容易出事的情況(不是陣列、缺 id、new_per_day 不是數字);
   // 其餘欄位沿用備份檔內容,這裡的 as 是把驗證過的資料交回原本的型別。
   const as = <T>(rows: unknown[]) => rows as T[]

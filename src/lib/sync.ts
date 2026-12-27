@@ -1,5 +1,6 @@
 import type { Table, UpdateSpec } from 'dexie'
-import { db, type Local } from '../db/db'
+import { db, normalizeRow, type Local } from '../db/db'
+import { liveNotesOf } from '../db/queries'
 import type {
   CardRecord, DeckRecord, NoteRecord, ReviewLogRecord, SettingRecord,
   SyncPush, SyncPullResponse, SyncPushResponse,
@@ -134,19 +135,39 @@ async function clearPushedDirty<T extends { id: string; updated_at: number }>(
   if (changes.length > 0) await table.bulkUpdate(changes)
 }
 
+/** 一頁一頁地拉:一次幾列。複習紀錄一直累積,整份一次給的話,用久的人換手機會下載不下來 */
+export const PULL_PAGE = 2000
+
+/**
+ * 逐筆比 updated_at,較新的寫進本機;回傳真的寫進去的列。整批一起讀、一起寫 ——
+ * 一列一列 get、put 的話,第一次同步幾萬列要跑好幾分鐘
+ */
 async function mergeTable<T extends { id: string; updated_at: number }>(
-  table: Table<Local<T>, string>, incoming: T[],
-): Promise<void> {
-  for (const row of incoming) {
-    const existing = await table.get(row.id)
+  table: Table<Local<T>, string>, incoming: T[], complete: (row: Local<T>) => Local<T> = (r) => r,
+): Promise<T[]> {
+  if (incoming.length === 0) return []
+  const existing = await table.bulkGet(incoming.map((r) => r.id))
+  const written: Local<T>[] = []
+  incoming.forEach((row, i) => {
+    const mine = existing[i]
     // 兩邊都是 0 只會是設定列:帶著本機資料加入空間時,這台的設定時間戳歸零(見 adoptSyncSpace),
     // 意思是「空間裡已經有的優先」。伺服器那邊同樣不接受 0 蓋 0,所以這裡要讓空間的那份進來,
     // 不然兩台各自帶著 0 加入,就會一直各用各的設定
-    const tie0 = existing !== undefined && existing.updated_at === 0 && row.updated_at === 0
-    if (!existing || row.updated_at > existing.updated_at || tie0) {
-      await table.put({ ...row, dirty: 0 } as Local<T>)
-    }
-  }
+    const tie0 = mine !== undefined && mine.updated_at === 0 && row.updated_at === 0
+    if (mine !== undefined && row.updated_at <= mine.updated_at && !tie0) return
+    // 疊在本機那份上面:還沒更新的伺服器不認得的欄位(例如例句)不會被洗掉
+    written.push(complete({ ...mine, ...row, dirty: 0 }))
+  })
+  if (written.length > 0) await table.bulkPut(written)
+  return written
+}
+
+/** 複習紀錄不會改,只補還沒有的(已經有的可能還沒推上去,不能動它的 dirty) */
+async function mergeLogs(incoming: ReviewLogRecord[]): Promise<void> {
+  if (incoming.length === 0) return
+  const existing = await db.review_logs.bulkGet(incoming.map((l) => l.id))
+  const fresh = incoming.filter((_, i) => existing[i] === undefined)
+  if (fresh.length > 0) await db.review_logs.bulkPut(fresh.map((l) => ({ ...l, dirty: 0 })))
 }
 
 const cardKey = (noteId: string, direction: string) => `${noteId}|${direction}`
@@ -164,36 +185,41 @@ const cardKey = (noteId: string, direction: string) => `${noteId}|${direction}`
  *
  * 收斂用新的 updated_at + dirty 寫回,所以修正本身也會經 LWW 傳播出去。
  * 判準在每台裝置上都一樣(重複時保留 id 較小者),因此不會互相打架。
+ *
+ * touched:這次合併寫進來的字(含卡片所屬的字)。殘骸只會出在它們身上 —— 本機的操作都在交易裡、
+ * 不會自己弄出這兩種情況 —— 所以只查這些字的卡片,不必每次同步都把整張表讀一遍(上萬張卡時畫面會頓一下)。
+ * 沒給、或一次動到很多字的時候才整張表看。回傳改了幾列。
  */
-async function reconcile(): Promise<number> {
-  const t = Date.now()
-  let fixed = 0
+export async function reconcile(touched?: ReadonlySet<string>): Promise<number> {
+  const stamp = { deleted: 1 as const, updated_at: Date.now(), dirty: 1 as const }
+  const deletedDecks = (await db.decks.toArray()).filter((d) => d.deleted)
+  const orphans = (await Promise.all(deletedDecks.map((d) => liveNotesOf(d.id).primaryKeys()))).flat()
+  await db.notes.bulkUpdate(orphans.map((key) => ({ key, changes: stamp })))
 
-  const deletedDecks = new Set((await db.decks.toArray()).filter((d) => d.deleted).map((d) => d.id))
+  const scope = touched !== undefined && touched.size + orphans.length <= RECONCILE_SCAN_ABOVE
+    ? [...new Set([...touched, ...orphans])] : null
+  const [notes, cards] = scope === null
+    ? await Promise.all([db.notes.toArray(), db.cards.toArray()])
+    : await Promise.all([
+      db.notes.bulkGet(scope),
+      Promise.all(scope.map((id) => db.cards.where('note_id').equals(id).toArray())).then((lists) => lists.flat()),
+    ])
   const deadNotes = new Set<string>()
-  for (const note of await db.notes.toArray()) {
-    if (note.deleted) { deadNotes.add(note.id); continue }
-    if (deletedDecks.has(note.deck_id)) {
-      await db.notes.update(note.id, { deleted: 1, updated_at: t, dirty: 1 })
-      deadNotes.add(note.id)
-      fixed++
-    }
-  }
-
-  const cards = (await db.cards.toArray()).sort((a, b) => (a.id < b.id ? -1 : 1))
+  for (const n of notes) if (n?.deleted) deadNotes.add(n.id)
   const live = new Set<string>()
-  for (const card of cards) {
+  const extra: string[] = []
+  for (const card of cards.sort((a, b) => (a.id < b.id ? -1 : 1))) {
     if (card.deleted) continue
     const key = cardKey(card.note_id, card.direction)
-    if (deadNotes.has(card.note_id) || live.has(key)) {
-      await db.cards.update(card.id, { deleted: 1, updated_at: t, dirty: 1 })
-      fixed++
-      continue
-    }
-    live.add(key)
+    if (deadNotes.has(card.note_id) || live.has(key)) extra.push(card.id)
+    else live.add(key)
   }
-  return fixed
+  await db.cards.bulkUpdate(extra.map((key) => ({ key, changes: stamp })))
+  return orphans.length + extra.length
 }
+
+/** 動到的字超過這麼多就整張表看:一個字一個字查反而比較慢 */
+const RECONCILE_SCAN_ABOVE = 300
 
 async function readDirty(): Promise<DirtyRows> {
   return {
@@ -292,40 +318,60 @@ async function pushDirty(space: string, fetchFn: typeof fetch, holdLogsAfter?: n
 
 type PullOutcome = 'merged' | 'switched' | 'moved'
 
+/** 分頁拉到一半(還有下一頁)時記著:全部拉完要整張表收斂一次。中途斷線、關掉 App,下次接著拉完一樣會做 */
+const RECONCILE_PENDING = 'reconcile_pending'
+
 /**
- * 拉下 since 之後的變更併進本機。游標在拉的期間變了就不併、不寫游標(回 'moved'):
- * 被重設(還原備份、清空這台重新下載)時,這份資料只有舊游標之後的變更,併進來再把游標往前推,
- * 之前的東西就再也拉不到了;被別的同步往前推時,那一次已經併過。
+ * 拉下 since 之後的變更併進本機,一頁一頁來,每併完一頁就把游標往前推 —— 中途斷線的話下次從那一頁接著拉。
+ * 游標在拉的期間變了就不併、不寫游標(回 'moved'):被重設(還原備份、清空這台重新下載)時,
+ * 這份資料只有舊游標之後的變更,併進來再把游標往前推,之前的東西就再也拉不到了;
+ * 被別的同步往前推時,那一次已經併過。
  */
 async function pullOnce(space: string, fetchFn: typeof fetch): Promise<PullOutcome> {
-  const since = (await db.meta.get('sync_cursor'))?.value ?? 0
-  // 不同空間是同一個網址:不能讓瀏覽器拿快取回答(伺服器也回 no-store,這裡再保險一次)
-  const res = await fetchWithRetry(fetchFn, `/api/sync?since=${since}`, {
-    headers: { 'x-sync-space': space }, cache: 'no-store',
-  })
-  if (!res.ok) throw await httpError('pull', res)
-  const data: SyncPullResponse = await res.json()
-  let outcome: PullOutcome = 'merged'
-  await db.transaction('rw', [db.decks, db.notes, db.cards, db.review_logs, db.settings, db.meta], async () => {
+  for (;;) {
+    const since = Number((await db.meta.get('sync_cursor'))?.value ?? 0)
+    // 不同空間是同一個網址:不能讓瀏覽器拿快取回答(伺服器也回 no-store,這裡再保險一次)
+    const res = await fetchWithRetry(fetchFn, `/api/sync?since=${since}&limit=${PULL_PAGE}`, {
+      headers: { 'x-sync-space': space }, cache: 'no-store',
+    })
+    if (!res.ok) throw await httpError('pull', res)
+    const data: SyncPullResponse = await res.json()
+    const more = data.more === true // 舊版伺服器不分頁,一次給全部
+    // 不會發生;真的發生的話,寧可報錯也不要一直抓同一頁
+    if (more && !(data.seq > since)) throw new Error('pull failed: no progress')
+    const outcome = await mergePage(space, since, data, more)
+    if (outcome !== 'merged' || !more) return outcome
+  }
+}
+
+function mergePage(space: string, since: number, data: SyncPullResponse, more: boolean): Promise<PullOutcome> {
+  return db.transaction('rw', [db.decks, db.notes, db.cards, db.review_logs, db.settings, db.meta], async (): Promise<PullOutcome> => {
     // 同步進行中若金鑰被切換(換空間會清空本機),放棄把舊空間的 pull 併入新空間。
     // 在交易內讀 sync_space 與游標,與 setSyncSpace、還原備份、清空本機的交易互斥,杜絕競態。
     const cur = await db.meta.get('sync_space')
-    if ((typeof cur?.value === 'string' ? cur.value : '') !== space) { outcome = 'switched'; return }
-    if (((await db.meta.get('sync_cursor'))?.value ?? 0) !== since) { outcome = 'moved'; return }
+    if ((typeof cur?.value === 'string' ? cur.value : '') !== space) return 'switched'
+    if (Number((await db.meta.get('sync_cursor'))?.value ?? 0) !== since) return 'moved'
     await mergeTable(db.decks, data.decks)
-    await mergeTable(db.notes, data.notes)
-    // 還沒套 0006 migration 的舊伺服器不回 suspended,補 0 讓本機的列形狀完整
-    await mergeTable(db.cards, data.cards.map((c) => ({ ...c, suspended: c.suspended ?? 0 })))
+    // 伺服器還沒加上某個欄位時(部署的空檔)補預設值:缺欄位的列不在索引裡,會從畫面上消失
+    const notes = await mergeTable(db.notes, data.notes, (n) => normalizeRow('notes', n))
+    const cards = await mergeTable(db.cards, data.cards, (c) => normalizeRow('cards', c))
     await mergeTable(db.settings, data.settings ?? []) // 還沒套 0005 migration 的舊伺服器不回這張表
-    for (const log of data.review_logs) {
-      if (!(await db.review_logs.get(log.id))) await db.review_logs.put({ ...log, dirty: 0 })
+    await mergeLogs(data.review_logs)
+    // 收斂要等全部拉完:牌組的墓碑在這一頁、「字已經搬到別副」在下一頁的話,現在收斂會把那些字一起刪掉,
+    // 而且刪除的時間比較新,之後拉到的那一頁反而贏不了它。只有真的合併到東西才需要,空的 pull 不必做
+    const changed = data.decks.length + data.notes.length + data.cards.length > 0
+    if (more) {
+      if (changed) await db.meta.put({ key: RECONCILE_PENDING, value: 1 })
+    } else {
+      if (await db.meta.get(RECONCILE_PENDING) !== undefined) {
+        await reconcile()
+        await db.meta.delete(RECONCILE_PENDING)
+      } else if (changed) await reconcile(new Set([...notes.map((n) => n.id), ...cards.map((c) => c.note_id)]))
+      await db.meta.put({ key: 'last_sync_at', value: Date.now() })
     }
-    // 只有真的合併到東西才需要收斂,空的 pull 不必掃全表
-    if (data.decks.length + data.notes.length + data.cards.length > 0) await reconcile()
     await db.meta.put({ key: 'sync_cursor', value: data.seq })
-    await db.meta.put({ key: 'last_sync_at', value: Date.now() })
+    return 'merged'
   })
-  return outcome
 }
 
 /**

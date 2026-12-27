@@ -203,5 +203,6 @@ describe('backup', () => {
     })
     await importBackup(json)
     expect((await db.notes.get('n1'))!.accent).toBe('')
+    expect((await db.notes.get('n1'))!.example).toBe('')
   })
 })

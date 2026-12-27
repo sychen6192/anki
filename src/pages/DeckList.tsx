@@ -4,9 +4,9 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
 import { sortDecks } from '../lib/deckOrder'
 import { createDeck } from '../db/repo'
-import { deckQueue, LEARN_AHEAD_MS, splitCounts, startOfToday, todayCards } from '../lib/queue'
-import { nextLearningDue, useNow } from '../lib/useNow'
-import { streakDays } from '../lib/stats'
+import { countOf, currentStreak, decksToday } from '../db/queries'
+import { startOfToday } from '../lib/queue'
+import { useNow } from '../lib/useNow'
 import { adoptSyncSpace, CLOUD_DELETED, generateSyncKey, getSyncSpace, SYNC_SINCE } from '../lib/space'
 import { humanizeSyncError, syncMessage } from '../lib/syncText'
 import { isStandaloneApp, isTouchDevice, storageSeparateFromApp } from '../lib/share'
@@ -108,14 +108,20 @@ export default function DeckList() {
   const [wakeAt, setWakeAt] = useState<number | null>(null)
   const now = useNow(wakeAt)
   const dayStart = startOfToday(now)
-  const decks = useLiveQuery(async () => sortDecks(await db.decks.filter((d) => !d.deleted).toArray()), [])
-  const cards = useLiveQuery(() => db.cards.toArray(), [])
-  useEffect(() => { setWakeAt(nextLearningDue(cards, now, LEARN_AHEAD_MS)) }, [cards, now])
-  const todayLogs = useLiveQuery(
-    () => db.review_logs.where('reviewed_at').aboveOrEqual(dayStart).toArray(), [dayStart],
-  )
-  // 連續天數只要時間戳:直接讀索引,不必把整筆紀錄撈出來
-  const stamps = useLiveQuery(() => db.review_logs.orderBy('reviewed_at').keys(), [])
+  // 每副牌組今天還有幾張:走索引用數的(queries.ts),不讀卡片本身
+  const home = useLiveQuery(async () => {
+    const decks = sortDecks(await db.decks.filter((d) => !d.deleted).toArray())
+    return { decks, today: await decksToday(decks, now) }
+  }, [now])
+  useEffect(() => {
+    const next = [...home?.today.values() ?? []].map((d) => d.wakeAt).filter((t) => t !== null)
+    setWakeAt(next.length > 0 ? Math.min(...next) : null)
+  }, [home])
+  const reviews = useLiveQuery(async () => ({
+    today: await db.review_logs.where('reviewed_at').aboveOrEqual(dayStart).count(),
+    any: await db.review_logs.count() > 0,
+    streak: await currentStreak(dayStart),
+  }), [dayStart])
   const space = useLiveQuery(() => getSyncSpace(), [])
   const syncError = useLiveQuery(() => db.meta.get('sync_error'), [])
   const lastSyncAt = useLiveQuery(() => db.meta.get('last_sync_at'), [])
@@ -134,31 +140,27 @@ export default function DeckList() {
   const [enabling, runEnable] = useBusy()
   const toast = useToast()
 
-  if (!decks || !cards || !todayLogs || !stamps || space === undefined) return <Loading />
+  if (!home || !reviews || space === undefined) return <Loading />
 
-  const liveCards = cards.filter((c) => !c.deleted)
-  // 幾分鐘內會回來的學習中卡片也算:複習畫面會直接提前拿來,這裡說「今天完成了」就對不上
-  const queues = new Map(decks.map((d) => [d.id, todayCards(deckQueue(d.id, d.new_per_day, cards, todayLogs, now))]))
-  const wordCount = new Map<string, number>()
-  const seenNotes = new Set<string>()
-  for (const c of liveCards) {
-    if (seenNotes.has(c.note_id)) continue
-    seenNotes.add(c.note_id)
-    wordCount.set(c.deck_id, (wordCount.get(c.deck_id) ?? 0) + 1)
+  const { decks, today } = home
+  const total = { news: 0, learn: 0, rev: 0 }
+  let totalWords = 0
+  for (const d of today.values()) {
+    total.news += d.counts.news
+    total.learn += d.counts.learn
+    total.rev += d.counts.rev
+    totalWords += d.words
   }
-  const all = [...queues.values()].flat()
-  const total = splitCounts(all)
-  const totalDue = all.length
-  const streak = streakDays(stamps as number[], dayStart)
+  const totalDue = countOf(total)
+  const { streak } = reviews
   // 只有一副牌組時直接進那副;好幾副才用「全部一起」
   const reviewAllTo = decks.length === 1 ? `/review/${decks[0].id}` : '/review/all'
 
-  const totalWords = [...wordCount.values()].reduce((a, b) => a + b, 0)
   // 同步的提示等真的背過(有複習紀錄)再出現:第一次打開就問金鑰只會擋路。
   // 在瀏覽器裡(資料和裝好的 App 分開存)就早點提醒,不然之後裝到主畫面會以為資料不見了
   const showCloudDeleted = cloudDeleted !== undefined && space === ''
   const showKeyHint = newKey === null && space === '' && !keyHintDismissed && decks.length > 0
-    && (stamps.length > 0 || inBrowser) && !showCloudDeleted
+    && (reviews.any || inBrowser) && !showCloudDeleted
   // 偶爾一次同步失敗(捷運、電梯)不必嚇人:導覽列的小紅點就夠。超過一天沒同步成功才在首頁提醒
   // 從上次成功、或開始同步這組金鑰的時候算起(剛開啟同步第一次就失敗,不是「超過一天」)
   const stamp = (row: { value: number | string } | undefined) => (typeof row?.value === 'number' ? row.value : 0)
@@ -198,7 +200,7 @@ export default function DeckList() {
               <p className="today-headline">今天還有 <span className="nowrap"><b className="num">{totalDue}</b> 張</span></p>
             ) : (
               <p className="today-headline done"><CheckIcon size={22} />
-                {todayLogs.length > 0 ? '今天完成了' : '今天沒有要複習的卡'}</p>
+                {reviews.today > 0 ? '今天完成了' : '今天沒有要複習的卡'}</p>
             )}
             {streak > 0 && (
               <span className="streak" role="img" aria-label={`連續 ${streak} 天`}><FlameIcon size={15} />{streak} 天</span>
@@ -211,7 +213,7 @@ export default function DeckList() {
               <span className={`count${total.rev === 0 ? ' zero' : ''}`}><span className="dot due" />待複習 <b>{total.rev}</b></span>
             </div>
           )}
-          {todayLogs.length > 0 && <p className="today-sub">已複習 {todayLogs.length} 次</p>}
+          {reviews.today > 0 && <p className="today-sub">已複習 {reviews.today} 次</p>}
           {totalDue > 0 && (
             <Link to={reviewAllTo} className="btn lg today-cta"><PlayIcon size={14} />開始複習</Link>
           )}
@@ -272,9 +274,8 @@ export default function DeckList() {
       {decks.length > 0 ? (
         <ListSection header="我的牌組" className="deck-section">
           {decks.map((deck) => {
-            const queue = queues.get(deck.id)!
-            const c = splitCounts(queue)
-            const words = wordCount.get(deck.id) ?? 0
+            const { counts: c, words } = today.get(deck.id)!
+            const due = countOf(c)
             return (
               <div key={deck.id} className="row deck-row">
                 <Link to={`/deck/${deck.id}`} className="deck-link">
@@ -282,7 +283,7 @@ export default function DeckList() {
                   <span className="row-subtitle deck-meta">
                     {words === 0 ? (
                       <span className="deck-done">還沒有卡片</span>
-                    ) : queue.length === 0 ? (
+                    ) : due === 0 ? (
                       <span className="deck-done">今天完成了</span>
                     ) : (
                       <>
@@ -295,10 +296,10 @@ export default function DeckList() {
                     {words > 0 && <span className="deck-words">{words} 個字</span>}
                   </span>
                 </Link>
-                {queue.length > 0 ? (
+                {due > 0 ? (
                   <Link to={`/review/${deck.id}`} className="btn sm tinted deck-review"
-                    aria-label={`複習「${deck.name}」，${queue.length} 張`}>
-                    <PlayIcon size={10} />{queue.length}
+                    aria-label={`複習「${deck.name}」，${due} 張`}>
+                    <PlayIcon size={10} />{due}
                   </Link>
                 ) : words > 0 && (
                   <span className="deck-check" role="img" aria-label="今天完成了"><CheckIcon size={18} /></span>
