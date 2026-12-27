@@ -12,16 +12,22 @@
 .row .row-select { text-align-last: right; padding-right: 22px; background-position: right 2px center; }
 .row .row-input::placeholder { text-align: right; }
 
-/* 範本 */
-.template-list { display: flex; flex-direction: column; gap: 12px; }
-.template-card { display: flex; flex-direction: column; gap: 8px; }
-.template-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-.template-name { font-size: var(--fs-headline); font-weight: 600; }
-.template-count { color: var(--text-2); font-size: var(--fs-small); flex-shrink: 0; font-variant-numeric: tabular-nums; }
-.template-desc { color: var(--text-2); font-size: var(--fs-subhead); line-height: 1.55; }
-.template-preview { color: var(--text-2); font-size: var(--fs-small); }
-.template-pace { color: var(--text-2); font-size: var(--fs-footnote); margin-bottom: 6px; }
-.template-added { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: var(--fs-small); }
+/* 範本:分組列表,點開是面板(這副有哪些字、加進來) */
+.template-row .row-main { gap: 3px; }
+/* 前幾個字只佔一行:有的一個就十個假名,換行的話每列高度都不一樣 */
+.template-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.template-has { display: inline-flex; align-items: center; gap: 4px; }
+.template-source { padding: 0 16px; }
+.template-detail { display: flex; flex-direction: column; gap: 14px; }
+.template-detail .list-section { margin-top: 0; }
+.template-about { display: flex; flex-direction: column; gap: 4px; padding: 0 2px; }
+.template-added { display: flex; align-items: center; gap: 6px; padding: 0 2px; color: var(--text-2); font-size: var(--fs-subhead); }
+/* 單字表:一個字一行,左邊單字和讀音、右邊意思;放不下時讀音換到單字下面 */
+.template-words .row { min-height: 44px; padding-block: 9px; align-items: baseline; }
+.template-word { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: baseline; flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.template-word b { font-weight: 600; }
+.template-reading, .template-meaning { color: var(--text-2); font-size: var(--fs-subhead); }
+.template-meaning { flex: 0 1 auto; max-width: 50%; text-align: right; text-wrap: balance; }
 
 /* 檔案 */
 .file-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
@@ -48,9 +54,9 @@
   /* 捲進畫面時(SummaryView)底下留一點空,不要貼著分頁列 */
   scroll-margin-bottom: 16px;
 }
-/* 卡片(範本、分享)裡的結果不再包一層有底色的圓角框(框中框),用一條分隔線和上面的內容分開。
+/* 分享卡片裡的結果不再包一層有底色的圓角框(框中框),用一條分隔線和上面的內容分開。
    捲進畫面時連卡片自己底下的 16px 一起露出來 */
-.template-card .summary, .share-card .summary {
+.share-card .summary {
   background: none; padding: 12px 0 0; border-radius: 0; border-top: 0.5px solid var(--separator);
   scroll-margin-bottom: 32px;
 }

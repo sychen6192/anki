@@ -38,7 +38,7 @@ export default function LicensesPage() {
             重音資料來自 <ExternalLink href={KANJIUM_URL}>kanjium</ExternalLink>（作者 Uros&nbsp;O.），以{' '}
             <ExternalLink href={CC_BY_SA_URL}>CC BY-SA 4.0</ExternalLink> 授權。
           </p>
-          <p>本 App 把其中的 accents.txt 轉成查詢表（轉換格式、讀音改成平假名、去掉重複和格式不對的資料），用來自動標註卡片的重音。改作後的重音資料同樣以 <span className="term">CC BY-SA 4.0</span> 提供。</p>
+          <p>本 App 把其中的 accents.txt 轉成查詢表（轉換格式、讀音改成平假名、去掉重複和詞性註記，並更正、補充了少數常用字），用來自動標註卡片的重音；內建範本附的重音也取自這份資料。改作後的重音資料同樣以 <span className="term">CC BY-SA 4.0</span> 提供。</p>
           <p lang="en" className="source-quote">
             “The pitch accent notation, verb particle data, phonetics, homonyms and other additions or modifications
             to EDICT, KANJIDIC or KRADFILE were provided by Uros O. through his free database.”
@@ -49,7 +49,7 @@ export default function LicensesPage() {
         </div>
         <div className="row source-row">
           <span className="row-title">內建範本</span>
-          <p>範本牌組的單字由本 App 自行整理。</p>
+          <p>範本牌組的單字、例句和翻譯由本 App 自行整理編寫。</p>
         </div>
         <div className="row source-row">
           <span className="row-title">複習排程</span>

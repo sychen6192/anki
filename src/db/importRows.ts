@@ -20,12 +20,13 @@ const deckByName = (name: string) => db.decks.filter((d) => !d.deleted && d.name
 
 /**
  * 去重 → 自動標重音(離線或失敗照常匯入) → 寫入;CSV、apkg、範本、分享共用。
+ * annotate 給 null:重音已經附在資料裡(範本),不查字典,離線也照樣匯入、不用等。
  * 先查字典補重音(可能好幾秒),查完才碰資料庫:找/建牌組、去重、寫入全在同一個交易裡。
  * 以前是先建好牌組再查字典 —— 那幾秒範本卡已經顯示「已經加入過了」,換頁回來再按一次,
  * 兩次匯入都拿空的牌組去重,每個字就進來兩次。
  */
 export async function importRows(
-  target: ImportTarget, rows: ParsedRow[], reversed: boolean, annotate: typeof fillMissingAccents = fillMissingAccents,
+  target: ImportTarget, rows: ParsedRow[], reversed: boolean, annotate: typeof fillMissingAccents | null = fillMissingAccents,
 ): Promise<{ summary: ImportSummary; deckId: string }> {
   // 先大略去重,只查真的要新增的字
   const knownId = 'id' in target ? target.id : 'name' in target ? (await deckByName(target.name))?.id : undefined
@@ -34,7 +35,9 @@ export async function importRows(
 
   let filled = first.toImport
   let annotated = 0, missed = 0, annotateSkipped = false
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+  if (annotate === null) {
+    // 不查
+  } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     annotateSkipped = true
   } else {
     try {

@@ -66,6 +66,22 @@ export const softDisabled = (blocked: boolean, action: () => void) => ({
   onClick: () => { if (!blocked) action() },
 })
 
+/**
+ * 給讀螢幕唸的一句話。node 要一直掛在畫面上、只換字:剛插進頁面的 role=status 在 iOS VoiceOver 常常不唸。
+ * 先清空再寫(稍等一下,讀螢幕才不會把兩次改動併成一次):同一句話再說一次也會唸。傳空字串 = 收掉
+ */
+export function useAnnouncer() {
+  const [text, setText] = useState('')
+  const timer = useRef(0)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const announce = useCallback((next: string) => {
+    clearTimeout(timer.current)
+    setText('')
+    if (next !== '') timer.current = window.setTimeout(() => setText(next), 100)
+  }, [])
+  return { node: <p className="visually-hidden" aria-live="polite">{text}</p>, announce }
+}
+
 export interface ToastAction { label: string; onClick: () => void }
 
 /**
@@ -84,34 +100,26 @@ export function keyboardFocused(el: Element | null = document.activeElement): bo
 /**
  * 底部的短暫提示。show() 顯示幾秒後自己消失,可以帶一顆動作鈕(例如「復原」);回傳的 node 放在頁面最後面。
  * 有動作的留久一點(至少 8 秒),滑鼠移上去、或用鍵盤走到上面時暫停倒數 —— 用鍵盤或讀螢幕的人要一點時間才走得到「復原」。
- * 讀螢幕唸的是一塊一直都在的 live region(剛插進頁面的 role=status 在 iOS VoiceOver 常常不唸)。
+ * 讀螢幕唸的是一塊一直都在的 live region(見 useAnnouncer)。
  * focusAction:用鍵盤做的動作,原本的焦點跟著消失了(例如刪掉的那一列),把焦點放到「復原」上,不讓它掉到頁首。
  * 滑鼠、觸控不要傳(見 keyboardFocused):焦點被放到「復原」上,之後按空白鍵捲頁就變成按了「復原」。
  */
 export function useToast(duration = 4000) {
   const [toast, setToast] = useState<{ text: string; action?: ToastAction } | null>(null)
-  const [announcement, setAnnouncement] = useState('')
+  const { node: liveRegion, announce } = useAnnouncer()
   const timer = useRef(0)
-  const announceTimer = useRef(0)
   const current = useRef<{ text: string; action?: ToastAction } | null>(null)
   const held = useRef(false) // 滑鼠在上面或鍵盤焦點在裡面
   const boxRef = useRef<HTMLDivElement>(null)
   const actionRef = useRef<HTMLButtonElement>(null)
   const wantFocus = useRef(false)
-  useEffect(() => () => { clearTimeout(timer.current); clearTimeout(announceTimer.current) }, [])
-  // 播報先清空再寫(稍等一下,讀螢幕才不會把兩次改動併成一次):同一句話再說一次也會唸。
-  // 提示條收掉時也清掉,不留一句已經按不到的「可以按「復原」」
-  const announce = useCallback((text: string) => {
-    clearTimeout(announceTimer.current)
-    setAnnouncement('')
-    if (text !== '') announceTimer.current = window.setTimeout(() => setAnnouncement(text), 100)
-  }, [])
+  useEffect(() => () => clearTimeout(timer.current), [])
   const hide = useCallback(() => {
     clearTimeout(timer.current)
     current.current = null
     held.current = false
     setToast(null)
-    announce('')
+    announce('') // 不留一句已經按不到的「可以按「復原」」
   }, [announce])
   const arm = useCallback(() => {
     clearTimeout(timer.current)
@@ -142,7 +150,7 @@ export function useToast(duration = 4000) {
   }
   const node = (
     <>
-      <p className="visually-hidden" aria-live="polite">{announcement}</p>
+      {liveRegion}
       {toast !== null && (
         <div ref={boxRef} className={`toast${toast.action ? '' : ' no-action'}`}
           onMouseEnter={hold} onMouseLeave={release} onBlur={release}

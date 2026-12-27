@@ -49,6 +49,13 @@ describe('importRows', () => {
     expect((await liveNotesOf(deckId).toArray())[0].accent).toBe('')
   })
 
+  it('範本自帶重音(annotate 給 null):不查字典,離線也不說「沒連上字典」', async () => {
+    vi.stubGlobal('navigator', { onLine: false })
+    const { summary, deckId } = await importRows({ name: '範本' }, [row('食べる', { accent: '2' }), row('おはようございます')], false, null)
+    expect(summary).toEqual({ imported: 2, skipped: [], examples: 0, annotated: 0, missed: 0, annotateSkipped: false })
+    expect((await liveNotesOf(deckId).toArray()).map((n) => n.accent).sort()).toEqual(['', '2'])
+  })
+
   it('選好的牌組在按下匯入前被刪掉:講清楚,一個字都不寫', async () => {
     const deck = await createDeck('A')
     await softDeleteDeck(deck.id)

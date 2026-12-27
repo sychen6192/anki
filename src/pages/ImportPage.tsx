@@ -4,14 +4,13 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { errorText } from '../lib/syncText'
 import { db } from '../db/db'
 import { sortDecks } from '../lib/deckOrder'
-import { importRows, type ImportSummary, type ImportTarget } from '../db/importRows'
+import { importRows, type ImportTarget } from '../db/importRows'
 import { liveNotesOf } from '../db/queries'
 import { requestSync } from '../lib/sync'
 import {
   autoMapHeaders, decodeCsvBytes, encodingNote as describeEncoding, mapRows, parseCsv,
   type CsvMapping, type ParsedRow,
 } from '../lib/csv'
-import { DECK_TEMPLATES, type DeckTemplate } from '../data/templates'
 import { MAX_FIELD_CHARS } from '../../shared/limits'
 import { parseApkg, type ApkgParse } from '../lib/apkg'
 import { autoMapFields, mapApkgNotes, type ApkgMapping } from '../lib/apkgMap'
@@ -20,11 +19,12 @@ import {
   type SharedDeck,
 } from '../lib/share'
 import { useBusy } from '../lib/useBusy'
+import { IMPORTING_LABEL, SummaryView, summaryText, type ImportResult, type Summary } from '../components/ImportResult'
 import { Loading } from '../components/Loading'
 import { PageHeader } from '../components/PageHeader'
-import { ListSection, Segmented, Switch } from '../components/controls'
-import { CheckIcon, ChevronRightIcon, FileIcon, LinkIcon, UploadIcon } from '../components/icons'
-import { scrollBehavior } from '../lib/motion'
+import { ListSection, Segmented, Switch, useAnnouncer } from '../components/controls'
+import { FileIcon, LinkIcon, UploadIcon } from '../components/icons'
+import { TemplatePicker } from './TemplatePicker'
 import './import.css'
 
 type MappingField = keyof ApkgMapping
@@ -38,11 +38,6 @@ const OPTIONAL_FIELDS = new Set<MappingField>(['reading', 'accent', 'example', '
 const MAX_EXAMPLE_LINES = 8
 // 解壓 + wasm heap 的峰值約為原始 DB 的 2~3 倍,手機瀏覽器撐不住更大的檔案
 const MAX_APKG_BYTES = 60 * 1024 * 1024
-
-interface Summary extends ImportSummary { otherSkipped: number }
-
-/** 一次匯入的結果:摘要 + 匯進哪副牌組(給「開始複習/查看牌組」的連結用) */
-interface ImportResult { summary: Summary; deckId: string }
 
 type Mode = 'csv' | 'apkg' | 'templates' | 'share'
 
@@ -59,78 +54,11 @@ const isMode = (m: string | null): m is Mode => m === 'csv' || m === 'apkg' || m
 // 連不上網路時講人話(不是瀏覽器的「Failed to fetch」)
 const errText = errorText
 
-/** 匯入要查重音,可能好幾秒:按鈕上講清楚在等什麼。窄螢幕換行時括號那段整段換到下一行,不斷在「重音」中間 */
-// 外面要包一層:.btn 是 flex,不包的話兩段字各自是一個 flex 子元素,排成一列不會換行
-const IMPORTING_LABEL = <span>匯入中…<span className="nowrap">（要查重音，稍等一下）</span></span>
-
-/**
- * 摘要的標題:主句 + 灰字的補充子句;讀螢幕唸的是接起來的同一句(summaryText)。
- * 一個新字都沒有時不說「匯入 0 個字」(配上綠色勾勾像是成功了),直接講都已經有了
- */
-function summaryTitle(s: Summary): { main: string; subs: string[] } {
-  const nothingNew = s.imported === 0 && s.skipped.length > 0
-  // 沒有新的字、但幫原本的字補了例句(範本後來加了例句):主句講補了幾個,不是「沒有新的字」
-  if (nothingNew && s.examples > 0) return { main: `補上 ${s.examples} 個字的例句`, subs: ['，沒有新的字'] }
-  const subs = [
-    nothingNew ? `，${s.skipped.length} 個都已經在牌組裡了` : s.skipped.length > 0 ? `，${s.skipped.length} 個已經有了，跳過` : '',
-    s.otherSkipped > 0 ? `，略過其他筆記類型的 ${s.otherSkipped} 個` : '',
-  ].filter((t) => t !== '')
-  return { main: nothingNew ? '沒有新的字' : `匯入 ${s.imported} 個字`, subs }
-}
-const summaryText = (s: Summary) => { const { main, subs } = summaryTitle(s); return main + subs.join('') }
-
 /** 超過 n 個字的截斷加「…」(用 Array.from 數,不把罕用字、emoji 切成半個) */
 function clip(s: string, n: number): string {
   if (s.length <= n) return s
   const chars = Array.from(s)
   return chars.length > n ? `${chars.slice(0, n).join('')}…` : s
-}
-
-/**
- * 匯入結果:CSV/apkg/範本顯示在表單下方,分享的顯示在分享卡片裡,共用同一個樣子。
- * 不放 role=status:剛插進頁面的播報區 iOS VoiceOver 常常不唸,改由頁面上一直都在的那一塊唸(見 announce)
- */
-function SummaryView({ result, reveal = true }: { result: ImportResult; reveal?: boolean }) {
-  const { summary, deckId } = result
-  const ref = useRef<HTMLDivElement | null>(null)
-  // 手機螢幕短,結果常常出現在分頁列後面:捲進畫面。匯入跑完時使用者已經在填下一批(reveal 是 false)就不捲,
-  // 不把頁面從正在打字的地方拉走。看 summary 不看 result:result 是每次重繪時現組的
-  useEffect(() => {
-    if (reveal) ref.current?.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() })
-  }, [summary, reveal])
-  const { main, subs } = summaryTitle(summary)
-  return (
-    <div className="summary" ref={ref}>
-      {/* 整句包在同一個 span 裡:.summary-title 是 flex,分成好幾個子元素的話「，」前面多一段間距,窄螢幕還會被換到行首 */}
-      <p className={`summary-title${summary.imported + summary.examples === 0 ? ' none' : ''}`}>
-        {summary.imported + summary.examples > 0 && <CheckIcon size={18} />}
-        <span>{main}{subs.map((t) => <span className="summary-sub" key={t}>{t}</span>)}</span>
-      </p>
-      {summary.annotateSkipped
-        ? <p className="hint">沒連上字典，重音先空著；之後在牌組頁的「⋯」→「自動標註重音」補。</p>
-        : summary.annotated + summary.missed > 0 && (
-          <p className="hint">自動補上 {summary.annotated} 個字的重音{summary.missed > 0 && `（${summary.missed} 個查不到）`}</p>
-        )}
-      {summary.imported > 0 && summary.examples > 0 && <p className="hint">也幫 {summary.examples} 個原本就有的字補上例句。</p>}
-      {summary.skipped.length > 0 && (
-        <details className="summary-skipped">
-          {/* Safari 的 summary 不一定吃 display: flex:箭頭和字包在裡面那層排 */}
-          <summary><span className="summary-toggle"><ChevronRightIcon size={14} />看跳過了哪些</span></summary>
-          {/* 只列前 10 筆:整副重匯時全列出來會生出上千個節點 */}
-          <ul>{summary.skipped.slice(0, 10).map((r, i) => (
-            <li key={i}><span lang="ja">{r.expression}{r.reading && `（${r.reading}）`}</span> — {r.meaning}</li>
-          ))}</ul>
-          {summary.skipped.length > 10 && (
-            <p className="hint">…還有 {summary.skipped.length - 10} 個沒列出</p>
-          )}
-        </details>
-      )}
-      <div className="btn-row">
-        <Link to={`/review/${deckId}`} className="btn">開始複習</Link>
-        <Link to={`/deck/${deckId}`} className="btn secondary">查看牌組</Link>
-      </div>
-    </div>
-  )
 }
 
 interface ShareCardProps {
@@ -268,9 +196,6 @@ export default function ImportPage() {
   const autoTarget = useRef<string | null>(null)
   // 使用者在選單裡特地選了「建立新牌組」:照辦,不因為檔名和現有的牌組同名就改選那一副
   const pickedNew = useRef(false)
-  // 範本:目前在匯哪一份、結果屬於哪一份(結果顯示在那一份的卡片裡)
-  const [importingTemplate, setImportingTemplate] = useState<string | null>(null)
-  const [resultTemplate, setResultTemplate] = useState<string | null>(null)
   const [fileName, setFileName] = useState('')
   const [newDeckName, setNewDeckName] = useState('')
   const [withReverse, setWithReverse] = useState(false)
@@ -286,17 +211,8 @@ export default function ImportPage() {
   const formChanged = () => { formGen.current++; setGoDone(false) }
   const [busy, runBusy] = useBusy()
   const [errMsg, setErrMsg] = useState('')
-  // 範本匯入失敗時,錯誤顯示在按下去的那張卡片裡:放在整頁最下面的話手機上在畫面外,看起來像按了沒反應
-  const [failedTemplate, setFailedTemplate] = useState<string | null>(null)
-  // 匯入結果由一塊一直都在的播報區唸(和 useToast 同一個做法)。先清空再寫:同一句話也會再唸一次
-  const [announcement, setAnnouncement] = useState('')
-  const announceTimer = useRef(0)
-  useEffect(() => () => clearTimeout(announceTimer.current), [])
-  const announce = (text: string) => {
-    clearTimeout(announceTimer.current)
-    setAnnouncement('')
-    announceTimer.current = window.setTimeout(() => setAnnouncement(text), 100)
-  }
+  // 匯入結果由一塊一直都在的播報區唸。兩種畫面(分享連結專用頁、一般匯入頁)都要放
+  const { node: liveRegion, announce } = useAnnouncer()
   // 非同步的步驟(解析 apkg、匯入)跑完時,要看「現在」的目標與名稱,不是開始那一刻的
   const latest = useRef({ deckId, newDeckName, decks })
   latest.current = { deckId, newDeckName, decks }
@@ -422,7 +338,7 @@ export default function ImportPage() {
     setSummary(null)
     setErrMsg('')
     setFileName('')
-    // 目標牌組回到打開這頁時的樣子:剛匯入的範本不該變成 CSV 的目標,上一個檔案自動填的名稱也清掉
+    // 目標牌組回到打開這頁時的樣子:剛匯入的 CSV 不該變成 Anki 牌組的目標,上一個檔案自動填的名稱也清掉
     setDeckId(initialDeck.current ?? 'new')
     autoTarget.current = null
     pickedNew.current = false
@@ -433,7 +349,7 @@ export default function ImportPage() {
   }
 
   /**
-   * CSV/apkg/範本的結果顯示在表單下方,目標牌組切到剛匯入的那副。
+   * CSV/apkg 的結果顯示在表單下方,目標牌組切到剛匯入的那副。
    * fresh 是 false:匯入途中使用者改了表單,摘要照樣顯示,但不捲過去,「匯入」也不退成次要
    */
   const showResult = (r: ImportResult, fresh = true) => {
@@ -528,14 +444,14 @@ export default function ImportPage() {
     else setApkgMapping((m) => (m ? { ...m, [field]: value } : m))
   }
 
-  /** 去重、補重音、寫入、補例句都在 importRows(CSV/apkg/範本/分享共用);這裡只管摘要與同步 */
+  /** 去重、補重音、寫入、補例句都在 importRows(CSV/apkg/範本/分享共用);這裡只管摘要與同步(範本的見 TemplatePicker) */
   const importParsed = async (target: ImportTarget, parsedRows: ParsedRow[], otherSkipped: number): Promise<ImportResult> => {
     const { summary, deckId } = await importRows(target, parsedRows, withReverse)
     requestSync() // 匯入完成就推上雲端,不用等下次複習結束
     return { summary: { ...summary, otherSkipped }, deckId }
   }
 
-  /** 包住 busy 與錯誤處理;所有匯入入口共用,失敗一律把摘要清掉再顯示訊息 */
+  /** 包住 busy 與錯誤處理:失敗一律把摘要清掉再顯示訊息 */
   const runImport = (fn: () => Promise<void>) => void runBusy(async () => {
     try {
       await fn()
@@ -579,38 +495,6 @@ export default function ImportPage() {
     })
   }
 
-  /** 匯入到「以名字找到或新建」的牌組;範本與分享共用 */
-  const importNamed = (name: string, parsedRows: ParsedRow[]): Promise<ImportResult> =>
-    importParsed({ name }, parsedRows, 0)
-
-  // csv 本體是動態 import 進來的,整段(含下載)都在 busy 內,免得下載期間又被按一次
-  const importTemplate = (t: DeckTemplate) => runImport(async () => {
-    setImportingTemplate(t.id)
-    setResultTemplate(null)
-    setFailedTemplate(null)
-    try {
-      let csv: string
-      try {
-        csv = await t.loadCsv()
-      } catch {
-        throw new Error('範本資料載入失敗，請重新整理後再試')
-      }
-      const tRows = parseCsv(csv)
-      const tMapping = autoMapHeaders(tRows[0])
-      if (!tMapping) throw new Error('範本表頭無法解析')
-      const r = await importNamed(t.name, mapRows(tRows.slice(1), tMapping))
-      if (modeRef.current !== 'templates') return
-      showResult(r)
-      setResultTemplate(t.id)
-    } catch (e) {
-      // 訊息照樣由 runImport 寫進 errMsg,這裡只記下是哪一張卡片
-      setFailedTemplate(t.id)
-      throw e
-    } finally {
-      setImportingTemplate(null)
-    }
-  })
-
   /** 分享的牌組匯入到同名牌組(沒有就建),結果顯示在分享卡片裡;匯入一次後按鈕就收掉 */
   const importShared = () => {
     if (shared === null || shareResult !== null) return
@@ -618,7 +502,7 @@ export default function ImportPage() {
     void runBusy(async () => {
       try {
         setShareImportErr('')
-        const r = await importNamed(shared.name, shared.rows)
+        const r = await importParsed({ name: shared.name }, shared.rows, 0)
         // 匯入要查字典,可能好幾秒;這段期間若換成別的分享,結果不能掛到新卡片上
         if (gen === shareGen.current) {
           setShareResult(r)
@@ -642,8 +526,6 @@ export default function ImportPage() {
 
   if (!decks) return <Loading />
 
-  // 兩種畫面(分享連結專用頁、一般匯入頁)都要放,而且一直掛著、只換字
-  const liveRegion = <p className="visually-hidden" aria-live="polite">{announcement}</p>
   const sameNameDeck = shared === null ? undefined : decks.find((d) => d.name === shared.name)
   const shareCard = (
     <ShareCard shared={shared} loadError={shareLoadErr} importError={shareImportErr} result={shareResult}
@@ -715,52 +597,7 @@ export default function ImportPage() {
       </div>
 
       <div className="import-body">
-        {mode === 'templates' && (
-          <>
-            <p className="import-intro">挑一副開始。每天只會出 20 張新卡，其他照複習排程出現；重音會自動標好。</p>
-            {reverseToggle}
-            <div className="template-list">
-              {DECK_TEMPLATES.map((t) => {
-                const added = decks.find((d) => d.name === t.name)
-                return (
-                  <div className="card template-card" key={t.id}>
-                    <div className="template-head">
-                      <b className="template-name">{t.name}</b>
-                      <span className="template-count">{t.count.toLocaleString()} 個字</span>
-                    </div>
-                    <p className="template-desc">{t.description}</p>
-                    <p className="template-preview" lang="ja">{t.preview}</p>
-                    {/* 一口氣看到上千個字會以為要全部背完:講清楚每天的量與大概多久 */}
-                    <p className="template-pace">
-                      {withReverse ? '每天 20 張新卡（正、反向各算一張）' : '每天 20 個新字'}，約 {Math.ceil((t.count * (withReverse ? 2 : 1)) / 20)} 天學完新字
-                    </p>
-                    {resultTemplate === t.id && summary && lastDeckId !== null ? (
-                      <SummaryView result={{ summary, deckId: lastDeckId }} />
-                    ) : added !== undefined ? (
-                      <>
-                        <p className="template-added"><CheckIcon size={16} />已經加入過了</p>
-                        {/* 實心主色一個畫面只放一顆:留給還沒加入的範本的「加入這副牌組」,已經加入過的退一階 */}
-                        <div className="btn-row">
-                          <Link to={`/deck/${added.id}`} className="btn tinted">打開牌組</Link>
-                          <button className="btn secondary" disabled={busy} aria-busy={importingTemplate === t.id} onClick={() => importTemplate(t)}>
-                            {importingTemplate === t.id && <span className="spinner" aria-hidden="true" />}
-                            {importingTemplate === t.id ? '匯入中…' : '補上新字和例句'}
-                          </button>
-                        </div>
-                      </>
-                    ) : (
-                      <button className="btn lg" disabled={busy} aria-busy={importingTemplate === t.id} onClick={() => importTemplate(t)}>
-                        {importingTemplate === t.id && <span className="spinner" aria-hidden="true" />}
-                        {importingTemplate === t.id ? IMPORTING_LABEL : '加入這副牌組'}
-                      </button>
-                    )}
-                    {failedTemplate === t.id && errMsg !== '' && <p className="err" role="alert">{errMsg}</p>}
-                  </div>
-                )
-              })}
-            </div>
-          </>
-        )}
+        {mode === 'templates' && <TemplatePicker decks={decks} busy={busy} runBusy={runBusy} />}
 
         {mode === 'share' && (
           <>
@@ -894,11 +731,10 @@ export default function ImportPage() {
           </>
         )}
 
-        {summary && lastDeckId !== null && mode !== 'share' && mode !== 'templates' && (
+        {summary && lastDeckId !== null && (mode === 'csv' || mode === 'apkg') && (
           <SummaryView result={{ summary, deckId: lastDeckId }} reveal={reveal} />
         )}
-        {/* 範本的錯誤顯示在那張卡片裡 */}
-        {errMsg && mode !== 'templates' && <p className="err" role="alert">{errMsg}</p>}
+        {errMsg && <p className="err" role="alert">{errMsg}</p>}
       </div>
       {liveRegion}
     </>
