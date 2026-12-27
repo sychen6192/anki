@@ -768,9 +768,12 @@ app.delete('/api/share/:code', limit('SHARE_READ_LIMITER', 60), async (c) => {
 // 分享連結貼到 LINE/Discord 時要有像樣的預覽:/import 先進 worker,
 // 有 share 參數就把牌組名與筆數塞進 og: 標籤,其餘原樣回 SPA shell。
 app.get('/import', async (c) => {
-  const shell = await c.env.ASSETS.fetch(new URL('/', c.req.url))
+  const page = await c.env.ASSETS.fetch(new URL('/', c.req.url))
   const code = c.req.query('share')
-  if (code === undefined || code === '') return shell
+  if (code === undefined || code === '') return page
+  // 說好了拿到連結的人才看得到:就算有人把連結貼在公開的地方,搜尋引擎也不要收錄
+  const shell = new Response(page.body, page)
+  shell.headers.set('X-Robots-Tag', 'noindex')
   // 打開分享連結是一般的換頁,超過額度不回 429 錯誤頁:照樣給頁面,只是不查預覽(頁面自己讀分享時才會被擋)
   if (await overLimit(c, 'SHARE_READ_LIMITER')) return shell
   const row = await readShare(c.env.DB, code).catch(() => null)

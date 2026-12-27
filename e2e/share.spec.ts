@@ -7,6 +7,13 @@ test('分享牌組:朋友點連結就能加入,收回之後打不開', async ({ 
   const link = await mine.getByLabel('分享連結').inputValue()
   await mine.getByRole('button', { name: '完成' }).click()
 
+  // 貼到 LINE 的預覽看得到是哪副牌組;搜尋引擎不收錄(拿到連結的人才看得到),App 本身照樣找得到
+  const preview = await mine.request.get(link)
+  expect(await preview.text()).toContain('<meta property="og:title" content="家人與稱呼 — 字卡牌組分享"')
+  expect(preview.headers()).toMatchObject({ 'x-robots-tag': 'noindex', 'cross-origin-opener-policy': 'same-origin' })
+  expect((await mine.request.get('/import')).headers()).not.toHaveProperty('x-robots-tag')
+  expect(await (await mine.request.get('/robots.txt')).text()).toMatch(/^User-agent: \*\n/)
+
   const friend = await app.open(link)
   await expect(friend.getByText('朋友分享的牌組 · 36 個字')).toBeVisible()
   await friend.getByRole('button', { name: /匯入 36 個字/ }).click()
