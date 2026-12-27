@@ -37,6 +37,42 @@ test('匯入 Anki 牌組(.apkg)', async ({ app }) => {
   await expect(page.getByRole('button', { name: /約束.*やくそく.*約定/ })).toBeVisible()
 })
 
+test('從 Anki 搬過來:在整個收藏裡選一副,背過的字接著背', async ({ app }) => {
+  // 檔案裡的到期日是固定的,把今天定在 2027-01-25:「鳥」昨天到期,其他背過的還沒到
+  const page = await app.open('/import?mode=apkg', (context) => context.clock.install({ time: new Date(2027, 0, 25, 10) }))
+  const collection = await readFile(new URL('../test/fixtures/anki.colpkg', import.meta.url))
+  const pick = (name: string) => page.locator('input[type=file]').setInputFiles(file(name, 'application/octet-stream', collection))
+  const keep = page.getByRole('switch', { name: '接著 Anki 的進度背' })
+  const deck = page.getByLabel('要匯入的牌組')
+  // 整個收藏一定是自己的,預設接著;單一副的可能是別人給的,就算剛剛打開過也要重新問
+  await pick('collection.colpkg')
+  await expect(deck).toHaveValue('日文')
+  await expect(keep).toBeChecked()
+  await pick('friend.apkg')
+  await expect(keep).not.toBeChecked()
+  await pick('collection.colpkg')
+  await expect(keep).toBeChecked()
+  await page.getByRole('button', { name: '匯入 6 個字到「日文」' }).click()
+  await expect(page.locator('.summary')).toContainText('接上了 4 個字的 Anki 進度')
+  // 換一副接著匯:名稱跟著換,不會混進剛剛那副
+  await deck.selectOption('英文')
+  await page.getByRole('button', { name: '匯入 1 個字到「英文」' }).click()
+  await expect(page.locator('.summary-title')).toHaveText('匯入 1 個字')
+
+  await page.goto('/')
+  await expect(page.getByRole('link', { name: /英文.*1 個字/ })).toBeVisible()
+  await page.getByRole('link', { name: /日文.*新卡 2.*待複習 1.*6 個字/ }).click()
+  await page.getByRole('link', { name: '開始複習' }).click()
+  // 到期的「鳥」先出來,間隔接著原本的 30 天往上加,不是從幾分鐘重來
+  await expect(page.locator('.flashcard .expression')).toHaveText('鳥')
+  const good = page.getByRole('button', { name: /^普通，/ })
+  await expect(async () => {
+    await page.getByRole('button', { name: '顯示答案' }).click({ timeout: 300 })
+    await expect(good).toBeVisible({ timeout: 300 })
+  }).toPass()
+  await expect(good).toHaveAccessibleName(/個月/)
+})
+
 test('匯出 CSV、下載完整備份,換一台還原回來', async ({ app }) => {
   const page = await app.open()
   await addTemplate(page, '家人與稱呼')

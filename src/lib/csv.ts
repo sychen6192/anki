@@ -1,6 +1,7 @@
 import Papa from 'papaparse'
 import type { NoteRecord } from '../../shared/types'
 import { isValidAccent, normalizeAccent } from './accent'
+import type { NoteProgress } from './ankiProgress'
 import { MAX_FIELD_CHARS } from '../../shared/limits'
 
 export interface CsvMapping {
@@ -8,7 +9,11 @@ export interface CsvMapping {
   /** 例句,和它的翻譯(很多單字表分成兩欄):匯入時接成一段,日文一行、翻譯一行 */
   example: number | null; exampleTranslation: number | null
 }
-export interface ParsedRow { expression: string; reading: string; meaning: string; accent: string; example: string }
+export interface ParsedRow {
+  expression: string; reading: string; meaning: string; accent: string; example: string
+  /** 從 Anki 帶過來的進度(只有 .apkg 有) */
+  progress?: NoteProgress
+}
 
 // CSV 與 apkg 匯入共用同一份表頭別名(apkgMap.ts 引用這裡),
 // 才不會出現「.apkg 認得 単語/意味、CSV 卻不認得」這種不一致。

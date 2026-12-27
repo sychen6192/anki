@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect } from 'vitest'
 import { default_w, forgetting_curve } from 'ts-fsrs'
 import {
-  answersLeft, applyFsrsSettings, cardsPerDayInAMonth, formatInterval, newCardFields, previewIntervals, rate, State, type RatingValue,
+  answersLeft, applyFsrsSettings, cardsPerDayInAMonth, fromSm2, formatInterval, newCardFields, previewIntervals, rate, State, type RatingValue,
 } from '../src/lib/fsrs'
 import type { CardRecord } from '../shared/types'
 
@@ -195,5 +195,25 @@ describe('cardsPerDayInAMonth', () => {
     const month = seen.slice(-5).reduce((a, b) => a + b, 0) / 5
     expect(cardsPerDayInAMonth(N)).toBe(90)
     expect(Math.abs(month - 90)).toBeLessThan(10)
+  })
+})
+
+describe('fromSm2:Anki 舊排程(間隔、倍率)換成記憶狀態', () => {
+  it('和 Anki 切換到 FSRS 時算的一樣', () => {
+    // 期望值是 fsrs-browser(Anki 用的 fsrs-rs)的 memoryStateFromSm2(倍率, 間隔, 0.9) 算出來的
+    for (const [ease, interval, difficulty] of [
+      [2.5, 1, 8.2159], [2.5, 10, 6.9141], [2.5, 45, 5.7505], [2.5, 1500, 1.5848],
+      [1.8, 200, 7.4104], [3.1, 45, 3.6507], [3.1, 1500, 1], [1.3, 45, 9.9501], [1.3, 10, 10],
+    ]) {
+      const m = fromSm2(interval, ease)
+      expect(m.stability).toBe(interval)
+      expect(m.difficulty, `${ease} 倍、${interval} 天`).toBeCloseTo(difficulty, 3)
+    }
+  })
+
+  it('準時複習、答「普通」:間隔差不多就是乘上原本的倍率', () => {
+    const last = NOW - 45 * 86_400_000
+    const card = makeCard({ ...fromSm2(45, 2.5), state: State.Review, reps: 5, last_review: last, due: NOW, scheduled_days: 45 })
+    expect(rate(card, 3, NOW).fields.stability / 45).toBeCloseTo(2.5, 1)
   })
 })

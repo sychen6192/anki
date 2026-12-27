@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { autoMapFields, mapApkgNotes } from '../src/lib/apkgMap'
+import { autoMapFields, decksIn, inDeck, mapApkgNotes, notetypesIn } from '../src/lib/apkgMap'
 import type { ApkgNote } from '../src/lib/apkg'
 
-const note = (...fields: string[]): ApkgNote => ({ notetypeId: '1', fields })
+const note = (...fields: string[]): ApkgNote => ({ notetypeId: '1', fields, deck: '', progress: null })
 const NO_EXAMPLE = { example: null, exampleTranslation: null }
 
 describe('autoMapFields', () => {
@@ -121,5 +121,54 @@ describe('mapApkgNotes', () => {
   it('單字或意思為空的列會被濾掉', () => {
     expect(mapApkgNotes([note('', 'よみ', '意思'), note('単語', 'よみ', ''), note('本', 'ほん', '書')], mapping))
       .toHaveLength(1)
+  })
+})
+
+describe('檔案裡的牌組', () => {
+  const inDecks = (...decks: string[]) => decks.map((deck) => ({ ...note('字'), deck }))
+  const names = (...decks: string[]) => decksIn(inDecks(...decks)).map((d) => `${d.name} ${d.noteCount}`)
+
+  it('上一層連底下的一起算;照名稱排,數字照大小', () => {
+    expect(names('日文::N10', '日文::N5', '日文::N5', '日文', '英文')).toEqual(['日文 4', '日文::N5 2', '日文::N10 1', '英文 1'])
+  })
+
+  it('上一層底下只有一副、自己又沒有字:只列有字的那副', () => {
+    expect(names('語言::日文::N5', '語言::日文::N5')).toEqual(['語言::日文::N5 2'])
+    expect(names('語言::日文::N5', '語言::日文::N4')).toEqual(['語言::日文 2', '語言::日文::N4 1', '語言::日文::N5 1'])
+    // 自己也有字的不算「選哪個都一樣」
+    expect(names('日文', '日文::N5')).toEqual(['日文 2', '日文::N5 1'])
+  })
+
+  it('看不出牌組的檔案:沒有得選,選「全部」', () => {
+    const notes = inDecks('', '')
+    expect(decksIn(notes)).toEqual([])
+    expect(notes.every((n) => inDeck(n, ''))).toBe(true)
+  })
+
+  it('選一副:底下的算,名字開頭剛好一樣的不算;看不出在哪一副的不能默默不見', () => {
+    const notes = inDecks('日文', '日文::N5', '日文檢定', '英文', '')
+    expect(notes.filter((n) => inDeck(n, '日文')).map((n) => n.deck)).toEqual(['日文', '日文::N5', ''])
+  })
+
+  it('層數亂寫的檔案不會卡住', () => {
+    const deck = Array.from({ length: 50_000 }, (_, i) => i).join('::')
+    const started = performance.now()
+    expect(decksIn(inDecks(deck, deck))).toHaveLength(1)
+    expect(performance.now() - started).toBeLessThan(500)
+  })
+
+  it('筆記類型照這副牌組重新數,多的在前,沒用到的不列', () => {
+    const types = ['a', 'b', 'c'].map((id) => ({ id, name: id, fieldNames: [] }))
+    const notes = ['a', 'b', 'b'].map((notetypeId) => ({ ...note('字'), notetypeId }))
+    expect(notetypesIn(types, notes).map((t) => [t.id, t.noteCount])).toEqual([['b', 2], ['a', 1]])
+  })
+})
+
+describe('帶著進度', () => {
+  it('有進度的跟著那一列走;沒有的不多一個欄位', () => {
+    const progress = { forward: null, reverse: null, suspended: 1 as const }
+    const rows = mapApkgNotes([{ ...note('犬', '狗'), progress }, note('猫', '貓')], autoMapFields(['Front', 'Back']))
+    expect(rows[0].progress).toBe(progress)
+    expect('progress' in rows[1]).toBe(false)
   })
 })

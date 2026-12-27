@@ -15,7 +15,7 @@ import {
 import { stripRuby } from '../lib/ruby'
 import { MAX_FIELD_CHARS } from '../../shared/limits'
 import { parseApkg, type ApkgParse } from '../lib/apkg'
-import { autoMapFields, mapApkgNotes, type ApkgMapping } from '../lib/apkgMap'
+import { autoMapFields, decksIn, inDeck, mapApkgNotes, notetypesIn, type ApkgMapping } from '../lib/apkgMap'
 import {
   fetchShare, isInAppBrowser, isStandaloneApp, isTouchDevice, parseShareCode, ShareNotFoundError, storageSeparateFromApp,
   type SharedDeck,
@@ -204,6 +204,8 @@ export default function ImportPage() {
   const [fileName, setFileName] = useState('')
   const [newDeckName, setNewDeckName] = useState('')
   const [withReverse, setWithReverse] = useState(false)
+  // 接著 Anki 的進度背。預設關:別人給的牌組可能帶著他的進度,沒注意到就接過來的話,一堆字會排到好幾個月後才出現
+  const [withProgress, setWithProgress] = useState(false)
   const [summary, setSummary] = useState<Summary | null>(null)
   // 最近一次匯入寫進哪副牌組 —— 摘要裡給「開始複習/查看牌組」的直達連結
   const [lastDeckId, setLastDeckId] = useState<string | null>(null)
@@ -231,8 +233,11 @@ export default function ImportPage() {
   const [hasHeader, setHasHeader] = useState(false)
 
   const [apkg, setApkg] = useState<ApkgParse | null>(null)
+  // 檔案裡的哪一副牌組、哪一種筆記類型(空的 = 這副裡最多的那種)
+  const [apkgDeck, setApkgDeck] = useState('')
   const [notetypeId, setNotetypeId] = useState('')
-  const [apkgMapping, setApkgMapping] = useState<ApkgMapping | null>(null)
+  // 調過的欄位對應,一種筆記類型記一份:換一副牌組再匯入,不用重調
+  const [apkgMappings, setApkgMappings] = useState<Record<string, ApkgMapping>>({})
   const [parsing, setParsing] = useState(false)
 
   // 分享:從連結打開(/import?share=code)是專用頁;在 App 裡則是「分享連結」分頁貼上
@@ -290,12 +295,17 @@ export default function ImportPage() {
   const dataRows = hasHeader ? rows.slice(1) : rows
   const csvParsed = mapping ? mapRows(dataRows, mapping) : []
 
-  const notetype = apkg?.notetypes.find((t) => t.id === notetypeId) ?? null
+  const apkgDecks = useMemo(() => decksIn(apkg?.notes ?? []), [apkg])
+  const deckNotes = useMemo(() => apkg?.notes.filter((n) => inDeck(n, apkgDeck)) ?? [], [apkg, apkgDeck])
+  const notetypes = useMemo(() => notetypesIn(apkg?.notetypes ?? [], deckNotes), [apkg, deckNotes])
+  const notetype = notetypes.find((t) => t.id === notetypeId) ?? notetypes[0] ?? null
+  const apkgMapping = useMemo(
+    () => (notetype === null ? null : apkgMappings[notetype.id] ?? autoMapFields(notetype.fieldNames)), [notetype, apkgMappings])
   const apkgParsed = useMemo(
-    () => (apkg && apkgMapping ? mapApkgNotes(apkg.notes.filter((n) => n.notetypeId === notetypeId), apkgMapping) : []),
-    [apkg, notetypeId, apkgMapping],
+    () => (notetype && apkgMapping ? mapApkgNotes(deckNotes.filter((n) => n.notetypeId === notetype.id), apkgMapping) : []),
+    [deckNotes, notetype, apkgMapping],
   )
-  const otherNoteCount = apkg ? apkg.notes.length - (notetype?.noteCount ?? 0) : 0
+  const otherNoteCount = deckNotes.length - (notetype?.noteCount ?? 0)
   // 缺單字或意思的列不會匯入:預覽下方明講幾列,不要默默少掉
   const sourceCount = mode === 'csv' ? dataRows.length : (notetype?.noteCount ?? 0)
   // 有一格超過 MAX_FIELD_CHARS 字的列另外算(多半是少了一個引號,後面整段被當成同一格),不要說成「缺少單字或意思」
@@ -305,6 +315,8 @@ export default function ImportPage() {
   const tooLong = mode === 'csv' ? dataRows.filter(isTooLong).length : 0
 
   const parsed = mode === 'csv' ? csvParsed : apkgParsed
+  // 檔案裡有幾個字在 Anki 背過(匯出時勾了「包含排程資訊」才有)
+  const learned = mode === 'apkg' ? apkgParsed.filter((r) => r.progress?.forward).length : 0
   const activeMapping: CsvMapping | ApkgMapping | null = mode === 'csv' ? mapping : apkgMapping
   const fieldOptions = mode === 'csv' ? (rows[0] ?? []) : mode === 'apkg' ? (notetype?.fieldNames ?? []) : []
   const labels = FIELD_LABELS
@@ -448,11 +460,14 @@ export default function ImportPage() {
     try {
       const result = await parseApkg(file)
       if (!current()) return
-      if (result.notetypes.length === 0) throw new Error('這副牌組裡沒有可以匯入的單字')
+      if (result.notes.length === 0) throw new Error('這副牌組裡沒有可以匯入的單字')
       setApkg(result)
-      selectNotetype(result, result.notetypes[0].id)
-      // 解析可能好幾秒:這段期間換到別的分頁,就不去動那一頁的目標與名稱
-      if (modeRef.current === 'apkg') applyFileName(result.deckName || file.name.replace(/\.(apkg|colpkg)$/i, ''))
+      setApkgMappings({})
+      // 整個收藏(.colpkg)是自己的備份,不會是別人給的:進度預設接著
+      setWithProgress(/\.colpkg$/i.test(file.name))
+      // 字最多的那一副(連底下的):Anki 的「檔案 → 匯出」預設是所有牌組一起,英文、地理也在裡面,不能混成一副
+      const main = decksIn(result.notes).reduce((a, b) => (b.noteCount > a.noteCount ? b : a), { name: '', noteCount: 0 })
+      selectApkgDeck(main.name, file.name.replace(/\.(apkg|colpkg)$/i, ''))
     } catch (e) {
       if (current() && modeRef.current === 'apkg') setErrMsg(errorText(e))
     } finally {
@@ -460,16 +475,18 @@ export default function ImportPage() {
     }
   }
 
-  const selectNotetype = (source: ApkgParse, id: string) => {
-    setNotetypeId(id)
-    const t = source.notetypes.find((n) => n.id === id)
-    setApkgMapping(autoMapFields(t?.fieldNames ?? []))
+  /** 選檔案裡的一副牌組:目標跟著換成同名的那副。fallback:看不出牌組名時用的名字 */
+  const selectApkgDeck = (name: string, fallback = name) => {
+    setApkgDeck(name)
+    setNotetypeId('')
+    // 解析可能好幾秒:這段期間換到別的分頁,就不去動那一頁的目標與名稱
+    if (modeRef.current === 'apkg') applyFileName(name || fallback)
   }
 
   const setMappingField = (field: MappingField, value: number | null) => {
     formChanged()
     if (mode === 'csv') setMapping((m) => (m ? { ...m, [field]: value } : m))
-    else setApkgMapping((m) => (m ? { ...m, [field]: value } : m))
+    else if (notetype && apkgMapping) setApkgMappings((m) => ({ ...m, [notetype.id]: { ...apkgMapping, [field]: value } }))
   }
 
   /** 去重、補重音、寫入、補例句都在 importRows(CSV/apkg/範本/分享共用);這裡只管摘要與同步(範本的見 TemplatePicker) */
@@ -500,7 +517,8 @@ export default function ImportPage() {
     const pageTarget = wasNew || deckId === autoTarget.current
     runImport(async () => {
       // 新牌組也等查完重音才在交易裡建:不會先冒出一副空牌組
-      const r = await importParsed(wasNew ? { newName } : { id: deckId }, parsed, mode === 'apkg' ? otherNoteCount : 0)
+      const rows = withProgress ? parsed : parsed.map((p) => ({ ...p, progress: undefined }))
+      const r = await importParsed(wasNew ? { newName } : { id: deckId }, rows, mode === 'apkg' ? otherNoteCount : 0)
       if (modeRef.current !== startMode) return
       // 匯入途中換了檔案、目標或名稱:只回報結果,目標和名稱留給下一批。只改了內容或欄位對應(修錯字、多加一列)、
       // 目標還是同名的新牌組的話照樣切到剛建好的那副 —— 不然再按一次「匯入」會多一副同名的,每個字兩份
@@ -645,19 +663,21 @@ export default function ImportPage() {
             {mode === 'csv' ? (
               <p className="import-intro">一列一個字：單字、讀音、意思，重音和例句可有可無。第一列可以是表頭，欄位會自動對應。</p>
             ) : (
-              <p className="import-intro">讀 Anki / AnkiWeb 的 .apkg。只拿文字；進度、圖片、音檔不帶，全部當新卡重排。</p>
+              <p className="import-intro">讀 Anki 匯出的 .apkg 或 .colpkg，圖片和音檔不帶。要接著原本的進度背，匯出 .apkg 時勾「包含排程資訊」。</p>
             )}
             <div className="file-row">
               <label className="file-pick">
                 {/* Excel 的「Unicode 文字」存成 .txt(tab 分隔),也一起收 */}
-                <input type="file" accept={mode === 'csv' ? '.csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain' : '.apkg,.colpkg'}
+                {/* 手機的選檔案畫面不看副檔名,看檔案類型,而它不認得 .apkg:限制的話可能整排變灰、選不到。選錯檔案讀的時候會說 */}
+                <input type="file" accept={mode === 'csv' ? '.csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain'
+                  : isTouchDevice() ? undefined : '.apkg,.colpkg'}
                   onChange={(e) => {
                     const f = e.target.files?.[0]
                     e.target.value = '' // 清掉選檔紀錄,否則選同一個檔案第二次不會觸發
                     if (f) void (mode === 'apkg' ? onApkgFile(f) : onCsvFile(f))
                   }} />
                 <span className="btn tinted">{mode === 'csv' ? <FileIcon size={18} /> : <UploadIcon size={18} />}
-                  選擇{mode === 'csv' ? ' CSV ' : ' .apkg '}檔</span>
+                  選擇{mode === 'csv' ? ' CSV ' : ' Anki '}檔</span>
               </label>
               {fileName !== '' && <span className="file-name">{fileName}</span>}
             </div>
@@ -674,16 +694,29 @@ export default function ImportPage() {
               <p className={rows.length > 1 || fileName !== '' ? 'err' : 'hint'} id="csv-one-column">每一列只讀到一欄。至少要有單字和意思兩欄，中間用逗號或 Tab 分開，例如：{CSV_EXAMPLE}</p>
             )}
             {mode === 'apkg' && parsing && <p className="hint import-status" role="status"><span className="spinner" aria-hidden="true" />解析中…</p>}
-            {mode === 'apkg' && apkg && apkg.notetypes.length > 1 && (
-              <ListSection header="筆記類型" footer="Anki 牌組裡有好幾種筆記類型，一次匯入一種。">
-                <label className="row">
-                  <span className="row-main"><span className="row-title">要匯入的類型</span></span>
-                  <select className="row-select" value={notetypeId} onChange={(e) => { formChanged(); selectNotetype(apkg, e.target.value) }}>
-                    {apkg.notetypes.map((t) => (
-                      <option key={t.id} value={t.id}>{t.name}（{t.noteCount} 個）</option>
-                    ))}
-                  </select>
-                </label>
+            {mode === 'apkg' && (apkgDecks.length > 1 || notetypes.length > 1) && (
+              <ListSection header="檔案裡的哪些字" footer={[
+                apkgDecks.length > 1 ? '一次匯入一副牌組；選上一層的，底下的也一起。' : '',
+                notetypes.length > 1 ? '裡面有好幾種筆記類型，一次匯入一種。' : '',
+              ].join('')}>
+                {apkgDecks.length > 1 && (
+                  <label className="row">
+                    <span className="row-main"><span className="row-title">牌組</span></span>
+                    <select className="row-select" aria-label="要匯入的牌組" value={apkgDeck}
+                      onChange={(e) => { formChanged(); selectApkgDeck(e.target.value) }}>
+                      {apkgDecks.map((d) => <option key={d.name} value={d.name}>{d.name}（{d.noteCount} 個）</option>)}
+                    </select>
+                  </label>
+                )}
+                {notetypes.length > 1 && (
+                  <label className="row">
+                    <span className="row-main"><span className="row-title">筆記類型</span></span>
+                    <select className="row-select" aria-label="要匯入的筆記類型" value={notetype?.id ?? ''}
+                      onChange={(e) => { formChanged(); setNotetypeId(e.target.value) }}>
+                      {notetypes.map((t) => <option key={t.id} value={t.id}>{t.name}（{t.noteCount} 個）</option>)}
+                    </select>
+                  </label>
+                )}
               </ListSection>
             )}
 
@@ -736,6 +769,14 @@ export default function ImportPage() {
 
                 {targetDeck}
                 {reverseToggle}
+                {learned > 0 && (
+                  <ListSection footer={`${learned} 個字在 Anki 背過了。是你自己背的就打開，之後照原本的日子複習；別人給的牌組不用開，從新卡開始。`}>
+                    <label className="row">
+                      <span className="row-main"><span className="row-title">接著 Anki 的進度背</span></span>
+                      <Switch label="接著 Anki 的進度背" checked={withProgress} onChange={(v) => { formChanged(); setWithProgress(v) }} />
+                    </label>
+                  </ListSection>
+                )}
                 {needsName && <p className="hint">先幫新牌組取個名字，再匯入。</p>}
                 {/* 匯入完、摘要還在的時候退成次要:主色留給摘要裡的「開始複習」,再按一次只會匯入 0 個字。
                     換檔案、改內容、欄位對應、目標或名稱就是新的一次匯入,這顆變回實心(摘要可能還在,見 goDone)。

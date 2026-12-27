@@ -2,7 +2,8 @@ import { alignCards } from './align'
 import { db, type Local, type LocalDeck } from './db'
 import type { CardRecord, CardSuspended, DeckRecord, NoteRecord, ReviewLogRecord } from '../../shared/types'
 import { TRASH_DAYS } from '../../shared/limits'
-import { newCardFields, type FsrsFields } from '../lib/fsrs'
+import type { NoteProgress } from '../lib/ankiProgress'
+import { newCardFields, State, type FsrsFields } from '../lib/fsrs'
 import { liveCardsOf, liveNotesOf } from './queries'
 import { stampAfter, stampInOrder } from './stamp'
 
@@ -90,10 +91,11 @@ export async function deletedDecks(at = now()): Promise<DeletedDeck[]> {
 
 function makeCard(
   note: NoteRecord, direction: CardRecord['direction'], t: number, suspended: CardSuspended = 0,
+  schedule: FsrsFields | null = null,
 ): Local<CardRecord> {
   return {
     id: crypto.randomUUID(), note_id: note.id, deck_id: note.deck_id, direction,
-    ...newCardFields(t), suspended, updated_at: t, deleted: 0, dirty: 1,
+    ...(schedule ?? newCardFields(t)), suspended, updated_at: t, deleted: 0, dirty: 1,
   }
 }
 
@@ -113,7 +115,8 @@ export async function createNote(deckId: string, input: NoteInput): Promise<Note
   return note
 }
 
-export async function createNotes(deckId: string, inputs: NoteInput[]): Promise<NoteRecord[]> {
+/** progress:從 Anki 帶過來的進度,沒有的就是新卡 */
+export async function createNotes(deckId: string, inputs: (NoteInput & { progress?: NoteProgress })[]): Promise<NoteRecord[]> {
   const t = now()
   // updated_at 逐筆 +1ms:同批匯入的 note 才有穩定的先後,列表能還原匯入順序
   const notes: Local<NoteRecord>[] = inputs.map((input, i) => ({
@@ -122,9 +125,11 @@ export async function createNotes(deckId: string, inputs: NoteInput[]): Promise<
     accent: input.accent.trim(), example: (input.example ?? '').trim(),
     reversed: input.reversed ? 1 : 0, updated_at: t + i, deleted: 0, dirty: 1,
   }))
-  const cards = notes.flatMap((n) => n.reversed
-    ? [makeCard(n, 'forward', n.updated_at), makeCard(n, 'reverse', n.updated_at)]
-    : [makeCard(n, 'forward', n.updated_at)])
+  const cards = notes.flatMap((n, i) => {
+    const { progress: p } = inputs[i]
+    return (n.reversed ? ['forward', 'reverse'] as const : ['forward'] as const)
+      .map((direction) => makeCard(n, direction, n.updated_at, p?.suspended, p?.[direction]))
+  })
   await db.transaction('rw', [db.notes, db.cards], async () => {
     await db.notes.bulkAdd(notes)
     await db.cards.bulkAdd(cards)
@@ -144,6 +149,25 @@ export async function fillExamples(examples: ReadonlyMap<string, string>): Promi
       .filter((n) => n.example !== '')
     await db.notes.bulkPut(stampInOrder(notes))
     return notes.length
+  })
+}
+
+/**
+ * 幫這副牌組裡已經有、還沒背過的字接上 Anki 的進度(先匯入了牌組,之後才帶著進度再匯一次)。
+ * 在這裡背過、暫停過的不動。回傳接上幾個字
+ */
+export async function fillProgress(deckId: string, progress: ReadonlyMap<string, NoteProgress>): Promise<number> {
+  return db.transaction('rw', db.cards, async () => {
+    const t = now()
+    const filled = new Set<string>()
+    const cards = (await liveCardsOf(deckId).toArray()).flatMap((c) => {
+      const p = progress.get(c.note_id)
+      if (p === undefined || c.suspended || c.reps > 0 || c.state !== State.New || (p[c.direction] === null && !p.suspended)) return []
+      if (p[c.direction] !== null) filled.add(c.note_id)
+      return [{ ...c, ...p[c.direction], suspended: p.suspended, updated_at: stampAfter([c], t), dirty: 1 as const }]
+    })
+    await db.cards.bulkPut(cards)
+    return filled.size
   })
 }
 

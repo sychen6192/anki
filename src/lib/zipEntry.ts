@@ -30,7 +30,7 @@ export async function zipEntries(file: Blob, names: readonly string[]): Promise<
   while (end >= 0 && tail.getUint32(end, true) !== END) end--
   if (end < 0) return null
   const size = tail.getUint32(end + 12, true), start = tail.getUint32(end + 16, true)
-  if (start === TOO_FAR) throw new Error('這個檔案超過 4 GB，讀不了。請在 Anki 匯出時不要包含媒體檔（Include media），再選一次')
+  if (start === TOO_FAR) throw new Error('這個檔案超過 4 GB，讀不了。請在 Anki 匯出時不要勾「包含媒體檔」')
 
   const found = new Map<string, ZipEntry>()
   const dir = await view(file, start, start + size)

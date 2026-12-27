@@ -1,6 +1,6 @@
 import { db } from './db'
 import { liveNotesOf } from './queries'
-import { createDeck, createNotes, fillExamples } from './repo'
+import { createDeck, createNotes, fillExamples, fillProgress } from './repo'
 import { dedupeRows, noteKey, type ParsedRow } from '../lib/csv'
 import { fillMissingAccents } from '../lib/accent'
 import type { NoteRecord } from '../../shared/types'
@@ -12,6 +12,8 @@ export interface ImportSummary {
   imported: number; skipped: ParsedRow[]
   /** 幫幾個原本就有、還沒有例句的字補上例句 */
   examples: number
+  /** 幾個字接上了 Anki 的進度(新加的,和原本就有、還沒背過的) */
+  progress: number
   annotated: number; missed: number; annotateSkipped: boolean
 }
 
@@ -49,7 +51,7 @@ export async function importRows(
   }
 
   let deckId = ''
-  let imported = 0, examples = 0
+  let imported = 0, examples = 0, progress = 0
   let skipped: ParsedRow[] = []
   await db.transaction('rw', [db.decks, db.notes, db.cards], async () => {
     if ('id' in target) {
@@ -66,14 +68,20 @@ export async function importRows(
     skipped = [...first.skipped, ...result.skipped]
     await createNotes(deckId, result.toImport.map((r) => ({ ...r, reversed })))
     imported = result.toImport.length
+    progress = result.toImport.filter((r) => r.progress?.forward).length
     // 跳過的字如果還沒有例句、這份有,就補上:範本後來加了例句、單字表多了一欄例句,再匯入一次就拿得到。
-    // 其他欄位不動(意思、重音可能是自己改過的)
-    const withExample = new Map(skipped.filter((r) => r.example !== '').reverse().map((r) => [noteKey(r.expression, r.reading), r.example]))
-    if (withExample.size > 0) {
-      const blanks = existing.filter((n) => !n.example)
-        .flatMap((n) => { const e = withExample.get(noteKey(n.expression, n.reading)); return e === undefined ? [] : [[n.id, e] as const] })
-      examples = await fillExamples(new Map(blanks))
+    // 還沒背過的字也接上 Anki 的進度。其他欄位不動(意思、重音可能是自己改過的)
+    const extras = <T>(of: (r: ParsedRow) => T | undefined): Map<string, T> => {
+      const byKey = new Map(skipped.flatMap((r) => { const v = of(r); return v === undefined ? [] : [[noteKey(r.expression, r.reading), v] as const] }).reverse())
+      return new Map(byKey.size === 0 ? [] : existing.flatMap((n) => {
+        const v = byKey.get(noteKey(n.expression, n.reading))
+        return v === undefined ? [] : [[n.id, v] as const]
+      }))
     }
+    const withExample = extras((r) => r.example || undefined)
+    if (withExample.size > 0) examples = await fillExamples(withExample)
+    const withProgress = extras((r) => r.progress)
+    if (withProgress.size > 0) progress += await fillProgress(deckId, withProgress)
   })
-  return { summary: { imported, skipped, examples, annotated, missed, annotateSkipped }, deckId }
+  return { summary: { imported, skipped, examples, progress, annotated, missed, annotateSkipped }, deckId }
 }

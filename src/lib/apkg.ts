@@ -1,15 +1,17 @@
 import { decompress as zstdDecompress } from 'fzstd'
 import type { Database, SqlJsStatic } from 'sql.js'
+import { noteProgress, type AnkiCard, type NoteProgress } from './ankiProgress'
 import { readZipEntry, zipEntries } from './zipEntry'
 
-export interface ApkgNotetype { id: string; name: string; fieldNames: string[]; noteCount: number }
-export interface ApkgNote { notetypeId: string; fields: string[] }
-export interface ApkgParse {
-  notetypes: ApkgNotetype[]
-  notes: ApkgNote[]
-  /** apkg 內卡片最多的牌組名(人類可讀,巢狀用 ::),用來當預設牌組名稱 */
-  deckName: string
+export interface ApkgNotetype { id: string; name: string; fieldNames: string[] }
+export interface ApkgNote {
+  notetypeId: string; fields: string[]
+  /** 在哪一副牌組(巢狀用 ::);看不出來是空的 */
+  deck: string
+  /** 匯出時勾了「包含排程資訊」、而且這個字背過(或暫停了)才有 */
+  progress: NoteProgress | null
 }
+export interface ApkgParse { notetypes: ApkgNotetype[]; notes: ApkgNote[] }
 
 /**
  * Anki 匯出時「一律」會塞一份假的 collection.anki2(裡面只有一筆「請更新 Anki」的提示 note),
@@ -83,56 +85,95 @@ function readLegacyNotetypes(db: Database): Map<string, { name: string; fieldNam
   return out
 }
 
-/** 新版 decks.name 的巢狀分隔符是 0x1f,不是 ::;舊版 col.decks JSON 則已經是 ::。 */
-function readMainDeckName(db: Database): string {
-  const top = queryRows(
-    db,
-    `SELECT CASE WHEN odid != 0 THEN odid ELSE did END AS home, COUNT(*) AS n
-     FROM cards GROUP BY home ORDER BY n DESC LIMIT 1`,
-  )[0]
-  if (!top) return ''
-  const deckId = String(top[0])
-
+/** 牌組的名字。新版 decks.name 的巢狀分隔符是 0x1f,換成 ::;舊版 col.decks 這個 JSON 裡已經是 :: */
+function readDeckNames(db: Database): Map<string, string> {
   if (tableExists(db, 'decks')) {
-    const row = queryRows(db, `SELECT name FROM decks WHERE id = ${deckId}`)[0]
-    return row ? String(row[0] ?? '').replace(/\u001f/g, '::') : ''
+    return new Map(queryRows(db, 'SELECT id, name FROM decks')
+      .map(([id, name]) => [String(id), String(name ?? '').replace(/\u001f/g, '::')]))
   }
-  const col = queryRows(db, 'SELECT decks FROM col LIMIT 1')[0]
-  if (!col) return ''
   try {
-    const decks: Record<string, { name?: string }> = JSON.parse(String(col[0] ?? '{}'))
-    return String(decks[deckId]?.name ?? '')
+    const decks = JSON.parse(String(queryRows(db, 'SELECT decks FROM col LIMIT 1')[0]?.[0] ?? '{}')) as Record<string, { name?: string }>
+    return new Map(Object.entries(decks).map(([id, d]) => [id, String(d.name ?? '')]))
   } catch {
-    return ''
+    return new Map()
   }
 }
 
+/** 每個字在哪一副:照它的第一張卡。被借去「篩選牌組」的看原本那副(odid) */
+function readNoteDecks(db: Database): Map<unknown, string> {
+  if (!tableExists(db, 'cards')) return new Map()
+  const names = readDeckNames(db)
+  return new Map(queryRows(db, 'SELECT nid, CASE WHEN odid != 0 THEN odid ELSE did END, MIN(id) FROM cards GROUP BY nid')
+    .map(([nid, did]) => [nid, names.get(String(did)) ?? '']))
+}
+
+/**
+ * Anki 的複習卡只記「從牌組建立那天數起的第幾天到期」。回傳那一天從什麼時候開始(我們的換日時間,凌晨 4 點)。
+ * 建立那天是幾月幾號要用當時的時區看:在台灣建的牌組拿到美國匯入,才不會差一天
+ */
+function dayCounter(db: Database): (day: number) => number {
+  const [crt, conf] = queryRows(db, 'SELECT crt, conf FROM col LIMIT 1')[0]
+  const created = Number(crt) * 1000
+  const west = tableExists(db, 'config')
+    ? queryRows(db, "SELECT CAST(val AS TEXT) FROM config WHERE key = 'creationOffset'")[0]?.[0]
+    : (JSON.parse(String(conf || '{}')) as { creationOffset?: number }).creationOffset
+  // 用 UTC 的欄位讀出當地的日期;很舊的牌組沒記時區,就當作和這台一樣
+  const date = new Date(created - Number(west ?? new Date(created).getTimezoneOffset()) * 60_000)
+  return (day) => new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + day, 4).getTime()
+}
+
+/** 每個 note 的進度。全是新卡(匯出時沒勾「包含排程資訊」)就是空的;表的樣子不認得也當作沒有,字照樣匯得進來 */
+function readProgress(db: Database, now: number): Map<unknown, NoteProgress> {
+  const out = new Map<unknown, NoteProgress>()
+  try {
+    if (queryRows(db, 'SELECT 1 FROM cards WHERE type != 0 OR queue = -1 LIMIT 1').length === 0) return out
+    const byNote = new Map<unknown, AnkiCard[]>()
+    // 被借去「篩選牌組」的卡,原本的到期日在 odue
+    for (const [nid, ord, type, queue, day, interval, factor, reps, lapses, data] of queryRows(db,
+      `SELECT nid, ord, type, queue, CASE WHEN odid != 0 AND odue > 0 THEN odue ELSE due END, ivl, factor, reps, lapses, CAST(data AS TEXT)
+       FROM cards`) as [unknown, number, number, number, number, number, number, number, number, string][]) {
+      const card = { ord, type, queue, day, interval, factor, reps, lapses, data }
+      const list = byNote.get(nid)
+      if (list === undefined) byNote.set(nid, [card])
+      else list.push(card)
+    }
+    const dayAt = dayCounter(db)
+    for (const [nid, cards] of byNote) {
+      const progress = noteProgress(cards, dayAt, now)
+      if (progress !== null) out.set(nid, progress)
+    }
+  } catch {
+    out.clear()
+  }
+  return out
+}
+
 /** 不是 Anki 的資料庫(沒有單字的表)回 null */
-function readCollection(db: Database): ApkgParse | null {
+function readCollection(db: Database, now: number): ApkgParse | null {
   if (!tableExists(db, 'notes')) return null
 
   const types = tableExists(db, 'notetypes') ? readNewSchemaNotetypes(db) : readLegacyNotetypes(db)
 
+  const decks = readNoteDecks(db)
+  const progress = readProgress(db, now)
   const notes: ApkgNote[] = []
-  const counts = new Map<string, number>()
-  for (const [mid, flds] of queryRows(db, 'SELECT mid, flds FROM notes')) {
+  /** 每種筆記類型最多有幾個欄位 */
+  const widths = new Map<string, number>()
+  for (const [id, mid, flds] of queryRows(db, 'SELECT id, mid, flds FROM notes')) {
     const notetypeId = String(mid)
-    notes.push({ notetypeId, fields: String(flds ?? '').split(FIELD_SEP) })
-    counts.set(notetypeId, (counts.get(notetypeId) ?? 0) + 1)
+    const fields = String(flds ?? '').split(FIELD_SEP)
+    notes.push({ notetypeId, fields, deck: decks.get(id) ?? '', progress: progress.get(id) ?? null })
+    widths.set(notetypeId, Math.max(widths.get(notetypeId) ?? 0, fields.length))
   }
 
-  const notetypes: ApkgNotetype[] = [...counts.entries()]
-    .map(([id, noteCount]) => {
-      const t = types.get(id)
-      const widest = Math.max(0, ...notes.filter((n) => n.notetypeId === id).map((n) => n.fields.length))
-      // notetype 被改過時,note 的欄位數可能和目前定義不同 — 用序號補齊,讓使用者仍能對應
-      const fieldNames = [...(t?.fieldNames ?? [])]
-      while (fieldNames.length < widest) fieldNames.push(`欄位 ${fieldNames.length + 1}`)
-      return { id, name: t?.name || `筆記類型 ${id}`, fieldNames, noteCount }
-    })
-    .sort((a, b) => b.noteCount - a.noteCount)
-
-  return { notetypes, notes, deckName: tableExists(db, 'cards') ? readMainDeckName(db) : '' }
+  const notetypes = [...widths].map(([id, width]) => {
+    const t = types.get(id)
+    // notetype 被改過時,note 的欄位數可能和目前定義不同 — 用序號補齊,讓使用者仍能對應
+    const fieldNames = [...(t?.fieldNames ?? [])]
+    while (fieldNames.length < width) fieldNames.push(`欄位 ${fieldNames.length + 1}`)
+    return { id, name: t?.name || `筆記類型 ${id}`, fieldNames }
+  })
+  return { notetypes, notes }
 }
 
 const INCOMPLETE = '檔案不完整（可能只下載了一半）。請重新下載，或在 Anki 用「匯出」選 .apkg 格式重新匯出一次。'
@@ -158,7 +199,7 @@ async function extractCollectionBytes(apkg: Blob): Promise<Uint8Array> {
   throw new Error('這不像是 Anki 牌組檔（.apkg）：裡面找不到單字資料。請在 Anki 用「匯出」選 .apkg 格式重新匯出一次。')
 }
 
-/** 解析 .apkg,取出 note 文字與欄位名稱。不含排程、媒體與 tags。 */
+/** 解析 .apkg,取出 note 的文字、欄位名稱和複習進度。不含媒體與 tags。 */
 export async function parseApkg(apkg: Blob, loadSql: SqlLoader = loadSqlInBrowser): Promise<ApkgParse> {
   const bytes = await extractCollectionBytes(apkg)
   const SQL = await loadSql()
@@ -166,7 +207,7 @@ export async function parseApkg(apkg: Blob, loadSql: SqlLoader = loadSqlInBrowse
   let parsed: ApkgParse | null
   try {
     db = new SQL.Database(bytes) // 內容不對的也開得起來,讀的時候才丟錯
-    parsed = readCollection(db)
+    parsed = readCollection(db, Date.now())
   } catch {
     throw new Error('這個牌組檔壞了，讀不出內容。請在 Anki 用「匯出」選 .apkg 格式重新匯出一次。')
   } finally {

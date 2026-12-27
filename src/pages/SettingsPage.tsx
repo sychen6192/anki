@@ -179,7 +179,10 @@ export default function SettingsPage() {
     try {
       setFsrsMsg(plainMsg('整理複習紀錄…'))
       const set = buildTrainingSet(await db.review_logs.toArray())
-      if (set.items === 0) { setFsrsMsg(plainMsg('紀錄裡還沒有跨天的複習，沒東西可以學')); return }
+      if (set.items === 0) {
+        setFsrsMsg(plainMsg('還沒有可以用的紀錄：要在這裡從頭學、隔天以後又複習過的字才算，從 Anki 接過來的不算'))
+        return
+      }
       setFsrsMsg(plainMsg('最佳化中…'))
       const w = await optimizeParameters(set, (done, total) => {
         if (total > 0) setFsrsMsg(plainMsg(`最佳化中… ${Math.min(100, Math.round((done / total) * 100))}%`))

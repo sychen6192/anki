@@ -19,7 +19,8 @@ export const IMPORTING_LABEL = <span>匯入中…<span className="nowrap">（要
  */
 function summaryTitle(s: Summary): { main: string; subs: string[] } {
   const nothingNew = s.imported === 0 && s.skipped.length > 0
-  // 沒有新的字、但幫原本的字補了例句(範本後來加了例句):主句講補了幾個,不是「沒有新的字」
+  // 沒有新的字、但接上了進度(第二次才帶著 Anki 的進度來)、或補了例句(範本後來加了例句):主句講做了什麼,不是「沒有新的字」
+  if (nothingNew && s.progress > 0) return { main: `接上 ${s.progress} 個字的 Anki 進度`, subs: ['，沒有新的字'] }
   if (nothingNew && s.examples > 0) return { main: `補上 ${s.examples} 個字的例句`, subs: ['，沒有新的字'] }
   const subs = [
     nothingNew ? `，${s.skipped.length} 個都已經在牌組裡了` : s.skipped.length > 0 ? `，${s.skipped.length} 個已經有了，跳過` : '',
@@ -44,11 +45,12 @@ export function SummaryView({ result, reveal = true, focusLink = false }: { resu
     if (focusLink) ref.current?.querySelector<HTMLElement>('.btn-row a')?.focus({ preventScroll: true })
   }, [summary, reveal, focusLink])
   const { main, subs } = summaryTitle(summary)
+  const nothing = summary.imported + summary.examples + summary.progress === 0
   return (
     <div className="summary" ref={ref}>
       {/* 整句包在同一個 span 裡:.summary-title 是 flex,分成好幾個子元素的話「，」前面多一段間距,窄螢幕還會被換到行首 */}
-      <p className={`summary-title${summary.imported + summary.examples === 0 ? ' none' : ''}`}>
-        {summary.imported + summary.examples > 0 && <CheckIcon size={18} />}
+      <p className={`summary-title${nothing ? ' none' : ''}`}>
+        {!nothing && <CheckIcon size={18} />}
         <span>{main}{subs.map((t) => <span className="summary-sub" key={t}>{t}</span>)}</span>
       </p>
       {summary.annotateSkipped
@@ -56,7 +58,8 @@ export function SummaryView({ result, reveal = true, focusLink = false }: { resu
         : summary.annotated + summary.missed > 0 && (
           <p className="hint">自動補上 {summary.annotated} 個字的重音{summary.missed > 0 && `（${summary.missed} 個查不到）`}</p>
         )}
-      {summary.imported > 0 && summary.examples > 0 && <p className="hint">也幫 {summary.examples} 個原本就有的字補上例句。</p>}
+      {summary.imported > 0 && summary.progress > 0 && <p className="hint">接上了 {summary.progress} 個字的 Anki 進度，照原本的日子複習。</p>}
+      {summary.imported + summary.progress > 0 && summary.examples > 0 && <p className="hint">也幫 {summary.examples} 個原本就有的字補上例句。</p>}
       {summary.skipped.length > 0 && (
         <details className="summary-skipped">
           {/* Safari 的 summary 不一定吃 display: flex:箭頭和字包在裡面那層排 */}

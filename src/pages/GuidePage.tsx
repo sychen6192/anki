@@ -82,6 +82,16 @@ export default function GuidePage() {
       </section>
 
       <section className="guide-card card">
+        <h2>從 Anki 搬過來</h2>
+        <ol className="guide-steps">
+          <li>在電腦的 Anki 按「檔案」→「匯出」。所有牌組一起（.colpkg）一定帶著進度；只匯出一副（.apkg）的話，勾「包含排程資訊」</li>
+          <li>把檔案傳到這台裝置，在<Link to="/import?mode=apkg" className="inline-link">匯入 Anki 牌組</Link>選它</li>
+          <li>「接著 Anki 的進度背」打開，再按匯入。背過的字照原本的日子複習，不用從頭來</li>
+        </ol>
+        <p className="hint">圖片、音檔和以前的複習紀錄不會帶過來，統計從匯入那天開始算。</p>
+      </section>
+
+      <section className="guide-card card">
         <h2>喇叭按了沒聲音</h2>
         <p>發音用的是裝置內建的日文語音。先看音量和靜音，再看有沒有裝日文：</p>
         <ul className="guide-list">

@@ -4,6 +4,8 @@ import { db } from '../src/db/db'
 import { importRows } from '../src/db/importRows'
 import { createDeck, createNote, softDeleteDeck } from '../src/db/repo'
 import { liveCardsOf, liveNotesOf } from '../src/db/queries'
+import { newCardFields, State, type FsrsFields } from '../src/lib/fsrs'
+import type { NoteProgress } from '../src/lib/ankiProgress'
 import type { ParsedRow } from '../src/lib/csv'
 
 const row = (expression: string, over: Partial<ParsedRow> = {}): ParsedRow =>
@@ -21,7 +23,7 @@ afterEach(() => vi.unstubAllGlobals())
 describe('importRows', () => {
   it('建立新牌組、補重音、寫入字與卡片(反向卡照選擇)', async () => {
     const { summary, deckId } = await importRows({ newName: '動詞' }, [row('食べる', { example: '食べる。' }), row('飲む')], true, annotate)
-    expect(summary).toEqual({ imported: 2, skipped: [], examples: 0, annotated: 2, missed: 0, annotateSkipped: false })
+    expect(summary).toEqual({ imported: 2, skipped: [], examples: 0, progress: 0, annotated: 2, missed: 0, annotateSkipped: false })
     expect((await db.decks.get(deckId))!.name).toBe('動詞')
     const notes = await liveNotesOf(deckId).toArray()
     expect(notes.map((n) => [n.expression, n.accent, n.example]).sort()).toEqual([['食べる', '1', '食べる。'], ['飲む', '1', '']])
@@ -59,7 +61,7 @@ describe('importRows', () => {
   it('範本自帶重音(annotate 給 null):不查字典,離線也不說「沒連上字典」', async () => {
     vi.stubGlobal('navigator', { onLine: false })
     const { summary, deckId } = await importRows({ name: '範本' }, [row('食べる', { accent: '2' }), row('おはようございます')], false, null)
-    expect(summary).toEqual({ imported: 2, skipped: [], examples: 0, annotated: 0, missed: 0, annotateSkipped: false })
+    expect(summary).toEqual({ imported: 2, skipped: [], examples: 0, progress: 0, annotated: 0, missed: 0, annotateSkipped: false })
     expect((await liveNotesOf(deckId).toArray()).map((n) => n.accent).sort()).toEqual(['', '2'])
   })
 
@@ -113,5 +115,59 @@ describe('已經有的字補上例句', () => {
     await importRows({ name: '動詞' }, [row('食べる')], false, annotate)
     await importRows({ name: '動詞' }, [row('食べる'), row('食べる', { example: '一つ目。' }), row('食べる', { example: '二つ目。' })], false, annotate)
     expect((await db.notes.toArray()).map((n) => n.example)).toEqual(['一つ目。'])
+  })
+})
+
+describe('從 Anki 帶過來的進度', () => {
+  const schedule = (interval: number): FsrsFields => ({
+    due: 1_800_000_000_000 + interval, stability: interval, difficulty: 6, elapsed_days: 0, scheduled_days: interval, learning_steps: 0,
+    reps: 5, lapses: 1, state: State.Review, last_review: 1_790_000_000_000,
+  })
+  const progress = (over: Partial<NoteProgress> = {}): NoteProgress => ({ forward: schedule(30), reverse: null, suspended: 0, ...over })
+  const cardsOf = async (deckId: string) => {
+    const words = new Map((await liveNotesOf(deckId).toArray()).map((n) => [n.id, n.expression]))
+    return new Map((await liveCardsOf(deckId).toArray()).map((c) => [`${words.get(c.note_id)} ${c.direction}`, c]))
+  }
+
+  it('新加的字:照原本的排程,沒背過的是新卡;反向卡、暫停一起帶', async () => {
+    const { summary, deckId } = await importRows({ newName: '動詞' }, [
+      row('食べる', { progress: progress({ reverse: schedule(7) }) }),
+      row('飲む', { progress: progress() }),
+      row('行く', { progress: progress({ forward: null, suspended: 1 }) }),
+      row('来る'),
+    ], true, null)
+    expect(summary).toMatchObject({ imported: 4, progress: 2 })
+    const cards = await cardsOf(deckId)
+    expect(cards.get('食べる forward')).toMatchObject({ ...schedule(30), suspended: 0, dirty: 1 })
+    expect(cards.get('食べる reverse')).toMatchObject({ ...schedule(7), suspended: 0 })
+    expect(cards.get('飲む forward')).toMatchObject(schedule(30))
+    for (const fresh of ['飲む reverse', '行く forward', '行く reverse', '来る forward', '来る reverse']) {
+      const { due: _, ...fields } = newCardFields(0)
+      expect(cards.get(fresh), fresh).toMatchObject(fields)
+    }
+    expect(['行く forward', '行く reverse', '来る forward'].map((k) => cards.get(k)!.suspended)).toEqual([1, 1, 0])
+  })
+
+  it('先匯過一次、還沒背的字:再帶著進度匯一次就接上;在這裡背過、暫停的不動', async () => {
+    const words = ['食べる', '飲む', '行く', '来る']
+    const { deckId } = await importRows({ newName: '動詞' }, words.map((w) => row(w)), true, null)
+    const before = await cardsOf(deckId)
+    await db.cards.update(before.get('飲む forward')!.id, { reps: 1, state: State.Learning })
+    await db.cards.update(before.get('行く forward')!.id, { suspended: 2 })
+    await db.cards.toCollection().modify({ dirty: 0 })
+    const { summary } = await importRows({ id: deckId }, words.map((w) => row(w, { progress: progress({ suspended: w === '来る' ? 1 : 0 }) })), false, null)
+    expect(summary).toMatchObject({ imported: 0, progress: 2 })
+    const after = await cardsOf(deckId)
+    expect(after.get('食べる forward')).toMatchObject({ ...schedule(30), suspended: 0, dirty: 1 })
+    expect(after.get('食べる forward')!.updated_at).toBeGreaterThan(before.get('食べる forward')!.updated_at)
+    // Anki 裡沒有反向卡的進度:原本的反向卡還是新卡
+    expect(after.get('食べる reverse')).toMatchObject({ state: State.New, dirty: 0 })
+    expect(after.get('来る forward')).toMatchObject({ ...schedule(30), suspended: 1 })
+    expect(after.get('飲む forward')).toMatchObject({ reps: 1, state: State.Learning, dirty: 0 })
+    expect(after.get('行く forward')).toMatchObject({ reps: 0, state: State.New, suspended: 2, dirty: 0 })
+    // 同一份再匯一次:都接過了,什麼都不做
+    await db.cards.toCollection().modify({ dirty: 0 })
+    expect((await importRows({ id: deckId }, words.map((w) => row(w, { progress: progress() })), false, null)).summary).toMatchObject({ imported: 0, progress: 0 })
+    expect(await db.cards.where('dirty').equals(1).count()).toBe(0)
   })
 })
