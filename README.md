@@ -171,6 +171,36 @@ migration 在新版上線**之前**套用,那段時間是舊版程式碼跑在�
 - 每次執行最多 50 個對外請求:每天的提醒一次排程(五分鐘)最多送得出約 40 個
 
 換網域之前要想清楚:瀏覽器的資料跟著網址走,網域一換,沒開同步的人資料留在舊網址、App 要重新安裝、提醒要重新打開。
+正式的網域在收使用者之前就決定好。
+
+### 上架商店
+
+商店裡放的是一層殼,打開的就是這個網站:推新版上線,從商店裝的也跟著更新,不必重新送審。
+商店的規定常改,下面是 2026 年 12 月查到的,送審前再看一次後台寫的。
+
+不管哪一家,先準備好:
+
+- **正式的網域**:殼綁著網址,之後換網域等於重新上架(資料也不會跟著走,見上面)。名稱和網址不要用「Anki」,那是別人的商標
+- `SUPPORT_EMAIL`、`OPERATOR_NAME`(見「版本與聯絡方式」)。後台要填的隱私權政策是 `<網址>/privacy`,截圖用 `public/screenshots/`
+
+**Google Play**
+
+1. 到 [PWABuilder](https://www.pwabuilder.com/) 輸入網址,打包 Android 版。它產生的簽章金鑰要收好,之後更新要用同一把
+2. 在 Play Console 建立 App、上傳 `.aab`。[2023 年 11 月 13 日之後註冊的個人帳號](https://support.google.com/googleplay/android-developer/answer/14151465),
+   要先有至少 12 個人連續 14 天加入封閉測試,才能申請正式上架
+3. Play Console 的「應用程式完整性」頁有現成的 Digital Asset Links JSON,存成 `public/.well-known/assetlinks.json` 推上去。
+   Android 靠它確認 App 和網站是同一個人的,沒有或不對的話,畫面最上面會一直掛著網址列。
+   裡面的指紋要是「應用程式簽署金鑰」那一組(從 Play 裝的用它驗證);自己用 adb 裝來測的話,把「上傳金鑰」那一組也加進去
+4. 「資料安全」表單照隱私權政策填:不用註冊,沒有廣告和追蹤;開了同步才會上傳牌組與複習紀錄,在設定頁可以自己刪除
+
+**Microsoft Store**:一樣用 PWABuilder,打包 Windows 版。
+
+**App Store(iPhone、iPad)**:Apple [不收只是把網站包起來的 App](https://developer.apple.com/app-store/review/guidelines/)(4.2),
+要另外做原生的功能才有機會。現在的做法是從 Safari 加到主畫面,App 裡有教。
+
+**在 App 裡收費**(訂閱、解鎖功能):從 Google Play 裝的,除了少數國家,[要用 Google Play 結帳](https://developer.chrome.com/docs/android/trusted-web-activity/receive-payments-play-billing)
+(Digital Goods API 加 Payment Request API),iPhone 的 App 要用 App 內購買。這個 App 還沒有付款功能;要接的時候,
+`public/_headers` 的 `Permissions-Policy` 現在關掉了 `payment`,要打開,使用條款要加上付費、退費、自動續訂的說明。
 
 ### 安全性標頭
 
