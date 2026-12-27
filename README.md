@@ -185,6 +185,13 @@ migration 在新版上線**之前**套用,那段時間是舊版程式碼跑在�
 - **錯誤**:Cloudflare 的 Workers & Pages → anki-pwa → Logs,留七天。都是一行 JSON,`"level":"error"`。
   帶著 `"source":"app"` 的是使用者的裝置上出的錯(見下面「使用者裝置上的錯誤」),其他是伺服器自己的。
   剛上線那幾天、每次推新版之後都看一下
+- **幾個人在用**:開了同步、最近七天有複習的人數和複習次數(數有幾組金鑰;沒開同步的人不在裡面):
+
+  ```bash
+  npx wrangler d1 execute anki-pwa --remote --command "SELECT COUNT(DISTINCT namespace) AS people, COUNT(*) AS reviews FROM review_logs WHERE reviewed_at > (unixepoch() - 7 * 86400) * 1000"
+  ```
+
+  會把整張複習紀錄讀一遍,偶爾看就好。隱私權政策寫明了只算這種總數,要看更細的話政策要先改
 - **錢**:Cloudflare 的 Billing 設定[用量通知和花費上限](https://developers.cloudflare.com/billing/manage/spend-management/)。
   花費上限只管得到 Workers,管不到 D1
 - **資料庫多大了**:D1 → anki-pwa。[最大 10 GB,不能再加](https://developers.cloudflare.com/d1/platform/limits/)(免費方案 500 MB)。
