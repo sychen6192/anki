@@ -8,6 +8,7 @@ import type {
 import {
   adoptSyncSpace, countUnsynced, forgetDeletedSpace, generateSyncKey, getLastSyncSpace, getSyncSpace, RECHECK, rekeyConflicts, runPendingFold,
 } from './space'
+import { reportProblem } from './errorReport'
 import { fetchWithRetry } from './http'
 
 export interface SyncResult {
@@ -518,6 +519,7 @@ export async function syncNow(fetchFn: typeof fetch = fetch, opts?: { holdRecent
       await forgetDeletedSpace(space, true)
       return { ok: false, skipped: true, reason: 'deleted' }
     }
+    reportProblem(e, 'shown')
     const message = e instanceof Error ? e.message : String(e)
     // 背景同步的失敗沒有畫面可報,寫進 meta 讓導覽列紅點/牌組頁橫幅撿去顯示
     await db.meta.put({ key: 'sync_error', value: message }).catch(() => {})

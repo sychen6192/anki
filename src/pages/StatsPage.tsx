@@ -20,11 +20,11 @@ const MIN_TONE_SAMPLE = 30
 
 /** 熱力圖顏色:單一色相由淺到深(0 張另外用底色)。
  * 最淺一級從 30% 提到 40%:30% 跟沒複習的灰格只差 1.30:1(深色)、1.34:1(淺色),螢幕調暗就分不出來;
- * 現在相鄰兩級在兩種主題都至少 1.35:1 */
-function heatColor(count: number): string {
-  if (count === 0) return 'var(--fill)'
-  const pct = count < 5 ? 40 : count < 15 ? 62 : count < 30 ? 82 : 100
-  return `color-mix(in srgb, var(--accent) ${pct}%, var(--surface))`
+ * 現在相鄰兩級在兩種主題都至少 1.35:1。
+ * 用透明度疊在卡片的底色上,不用 color-mix(iOS 16.2 才有):認不得的瀏覽器整張圖會是空的 */
+function heatStyle(count: number): CSSProperties {
+  if (count === 0) return { background: 'var(--fill)' }
+  return { background: 'var(--accent)', opacity: count < 5 ? 0.4 : count < 15 ? 0.62 : count < 30 ? 0.82 : 1 }
 }
 const HEAT_WEEKS = 17
 
@@ -279,7 +279,7 @@ export default function StatsPage() {
                 {w.map((d, j) => d === null
                   ? <span key={j} className="heat-cell pad" />
                   : (
-                    <span key={j} className="heat-cell" style={{ background: heatColor(d.count) }}
+                    <span key={j} className="heat-cell" style={heatStyle(d.count)}
                       title={`${new Date(d.start).getMonth() + 1}/${new Date(d.start).getDate()} · ${d.count} 次`} />
                   ))}
               </div>
@@ -288,7 +288,7 @@ export default function StatsPage() {
           {reviews.total > 0 && (
             <div className="heat-legend" aria-hidden="true">
               0 次
-              {[0, 3, 8, 20, 40].map((n) => <span key={n} className="heat-cell" style={{ background: heatColor(n) }} />)}
+              {[0, 3, 8, 20, 40].map((n) => <span key={n} className="heat-cell" style={heatStyle(n)} />)}
               30 次以上
             </div>
           )}

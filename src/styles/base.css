@@ -89,8 +89,9 @@ html, body { overflow: hidden; overscroll-behavior: none; }
     -webkit-backdrop-filter: saturate(180%) blur(16px);
     backdrop-filter: saturate(180%) blur(16px);
   }
-  /* 導覽列不佔位置了:頁面上面讓出它的高度 */
-  .page:has(> .nav-bar) { padding-top: calc(var(--header-h) + var(--safe-top)); }
+  /* 導覽列不佔位置了:緊接著的大標題(PageHeader 一起畫的)上面讓出它的高度。
+     不用 .page:has(> .nav-bar):Firefox 121、Chrome 105 以前沒有 :has,標題會被蓋住 */
+  .nav-bar + .large-title { padding-top: calc(var(--header-h) + var(--safe-top) + 2px); }
 }
 .nav-bar-side { display: flex; align-items: center; gap: 2px; min-width: 44px; }
 .nav-bar-side.end { justify-content: flex-end; }
@@ -154,5 +155,5 @@ html, body { overflow: hidden; overscroll-behavior: none; }
   .scroller { overflow: visible; }
   .tabbar, .batch-bar, .review-actions, .update-banner, .toast { display: none !important; }
   .nav-bar { position: static !important; }
-  .page:has(> .nav-bar) { padding-top: 0; }
+  .nav-bar + .large-title { padding-top: 2px; }
 }

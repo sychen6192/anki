@@ -26,6 +26,7 @@
   // - 本機 wrangler dev 也會模擬這些限流器,但 worker 對 127.0.0.1 不限(見 overLimit)
   // - 分享:建立很少,讀取是點開連結;查重音:匯入一次 200 字一個請求
   // - 提醒:打開 App、背完、改時間時各一個
+  // - 錯誤回報:一次打開 App 最多送五份(src/lib/errorReport.ts)
   "ratelimits": [
     { "name": "SYNC_LIMITER", "namespace_id": "4101", "simple": { "limit": 60, "period": 10 } },
     { "name": "SUMMARY_LIMITER", "namespace_id": "4102", "simple": { "limit": 20, "period": 60 } },
@@ -34,7 +35,8 @@
     { "name": "SHARE_CREATE_LIMITER", "namespace_id": "4103", "simple": { "limit": 10, "period": 60 } },
     { "name": "SHARE_READ_LIMITER", "namespace_id": "4104", "simple": { "limit": 60, "period": 60 } },
     { "name": "ACCENT_LIMITER", "namespace_id": "4105", "simple": { "limit": 60, "period": 10 } },
-    { "name": "REMINDER_LIMITER", "namespace_id": "4107", "simple": { "limit": 20, "period": 60 } }
+    { "name": "REMINDER_LIMITER", "namespace_id": "4107", "simple": { "limit": 20, "period": 60 } },
+    { "name": "ERROR_LIMITER", "namespace_id": "4108", "simple": { "limit": 10, "period": 60 } }
   ],
   "observability": { "enabled": true }
 }

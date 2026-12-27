@@ -14,7 +14,7 @@ import { parseReminder, pushPublicKey, removeReminder, saveReminder, sendReminde
 /** 限流器(wrangler.jsonc 的 ratelimits)。每一種的次數與時間窗不同,所以各自一個綁定 */
 type LimiterName =
   | 'SYNC_LIMITER' | 'SUMMARY_LIMITER' | 'LEGACY_KEY_LIMITER' | 'SHARE_CREATE_LIMITER' | 'SHARE_READ_LIMITER' | 'ACCENT_LIMITER'
-  | 'REMINDER_LIMITER'
+  | 'REMINDER_LIMITER' | 'ERROR_LIMITER'
 
 export type Env = {
   DB: D1Database
@@ -137,6 +137,30 @@ async function overDailyUpload(c: AppContext, bytes: number, rows: number): Prom
 app.get('/api/health', limit('SYNC_LIMITER', 10), async (c) => {
   await c.env.DB.prepare("SELECT value FROM meta WHERE key = 'seq'").first()
   return c.json({ ok: true })
+})
+
+// ---------- 使用者裝置上的錯誤 ----------
+
+/** 一份回報最多多大:正常不到 2 KB */
+const MAX_REPORT_BYTES = 8_000
+const textOf = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '')
+
+/**
+ * App 在使用者的裝置上出錯時送來(src/lib/errorReport.ts;整個 App 沒跑起來時是 public/boot.js)。
+ * 只印成一行,和伺服器自己的錯誤在同一個地方看;不存進資料庫,也不和同步的資料連在一起。
+ * 誰都能送,所以只收認得的欄位、限制長度
+ */
+app.post('/api/errors', limit('ERROR_LIMITER', 60), bodyLimit({ maxSize: MAX_REPORT_BYTES, onError: tooLarge }), async (c) => {
+  const r = await c.req.json().catch(() => null) as Record<string, unknown> | null
+  if (r === null || typeof r !== 'object' || textOf(r.name, 1) === '') return c.json({ error: 'invalid report' }, 400)
+  const placesOf = (v: unknown): unknown[] => (Array.isArray(v) ? v.slice(0, 12) : []).filter((f) => typeof f === 'string' && f.length < 120 && /^[\w.-]+:\d+:\d+$/.test(f))
+  console.error(JSON.stringify({
+    level: 'error', source: 'app',
+    kind: textOf(r.kind, 20), page: textOf(r.page, 40), name: textOf(r.name, 60), message: textOf(r.message, 300),
+    stack: placesOf(r.stack), component: placesOf(r.component),
+    version: textOf(r.version, 40), standalone: r.standalone === true, browser: textOf(c.req.header('user-agent'), 300),
+  }))
+  return c.body(null, 204)
 })
 
 const TABLE_COLS = {

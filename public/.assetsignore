@@ -1,0 +1,2 @@
+# 原始碼對照表(vite.config.ts 的 SOURCEMAPS)只留在 CI 的 artifact,不放上網站
+*.map

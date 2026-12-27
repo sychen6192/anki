@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { APP_VERSION, reportMail, SUPPORT_EMAIL } from '../lib/about'
+import { reportProblem } from '../lib/errorReport'
 import { StorageBlockedError } from '../lib/storage'
 
 interface Props {
@@ -7,20 +8,20 @@ interface Props {
   /** 這個值變了(換頁)就收掉錯誤畫面重來。不用 key:用 key 的話每次換網址整棵子樹都重建,頁面自己的狀態也跟著不見 */
   resetKey?: string
 }
-interface State { error: Error | null }
+interface State { error: Error | null; reported: boolean }
 
 /**
  * 最後一道防線:任何 render 期例外(例如匯入或還原塞進形狀不對的資料)
  * 都不該讓整個 app 變成白畫面。至少要讓使用者看得到錯誤並能重新載入。
  */
 export class ErrorBoundary extends Component<Props, State> {
-  state: State = { error: null }
+  state: State = { error: null, reported: false }
   // 錯誤畫面一掛上去就把焦點移到標題:不然焦點留在 body,讀螢幕什麼都不唸,不知道頁面壞了。
   // 不在 componentDidUpdate 比對前後狀態:換頁時出錯會先被 resetKey 清掉再錯一次,比對會漏掉(焦點留在 body)
   private focusHeading = (el: HTMLHeadingElement | null) => { el?.focus() }
 
   static getDerivedStateFromError(error: Error): State {
-    return { error }
+    return { error, reported: false }
   }
 
   componentDidUpdate(prev: Props) {
@@ -29,6 +30,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('未預期的錯誤', error, info.componentStack)
+    this.setState({ reported: reportProblem(error, 'crash', info.componentStack ?? '') })
   }
 
   render() {
@@ -54,7 +56,7 @@ export class ErrorBoundary extends Component<Props, State> {
     return (
       <div className="crash">
         <h1 ref={this.focusHeading} tabIndex={-1}>出了點問題</h1>
-        <p className="hint">你的資料還在本機，沒有遺失。重新載入通常就能繼續。</p>
+        <p className="hint">你的資料還在本機，沒有遺失。重新載入通常就能繼續。{this.state.reported && '這個錯誤已經自動回報給我們了。'}</p>
         <div className="btn-stack">
           <button className="btn" onClick={() => window.location.reload()}>重新載入</button>
           <button className="btn secondary" onClick={() => { window.location.href = '/' }}>回牌組</button>

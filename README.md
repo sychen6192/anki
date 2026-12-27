@@ -27,6 +27,7 @@
 - 刪掉的牌組 30 天內可以復原,字和複習進度都在
 - PWA:可安裝、離線可用,App 圖示上顯示今天還剩幾張,長按圖示直接開始複習
 - 隱私權政策(`/privacy`)、使用條款(`/terms`)、版本號與「回報問題」
+- App 出錯時自動回報(不含單字,可以關掉);打不開的時候說原因和辦法,不是一片空白
 - 授權與資料來源頁(`/licenses`,在設定頁裡):重音資料、圖示與打包進 App 的開放原始碼套件的出處與授權全文
 
 ## 本地開發
@@ -178,12 +179,37 @@ migration 在新版上線**之前**套用,那段時間是舊版程式碼跑在�
 ### 上線之後要看的地方
 
 - **網站還活著嗎**:找一個監看服務(UptimeRobot 之類)每幾分鐘打一次 `/api/health`,不是 200 就通知你。資料庫連不上時它會回 500
-- **錯誤**:Cloudflare 的 Workers & Pages → anki-pwa → Logs。伺服器的錯誤都是一行 JSON,`"level":"error"`
+- **錯誤**:Cloudflare 的 Workers & Pages → anki-pwa → Logs,留七天。都是一行 JSON,`"level":"error"`。
+  帶著 `"source":"app"` 的是使用者的裝置上出的錯(見下面「使用者裝置上的錯誤」),其他是伺服器自己的。
+  剛上線那幾天、每次推新版之後都看一下
 - **錢**:Cloudflare 的 Billing 設定[用量通知和花費上限](https://developers.cloudflare.com/billing/manage/spend-management/)。
   花費上限只管得到 Workers,管不到 D1
 - **資料庫多大了**:D1 → anki-pwa。[最大 10 GB,不能再加](https://developers.cloudflare.com/d1/platform/limits/)(免費方案 500 MB)。
   一筆複習紀錄約 250 bytes,一個字連卡片約 600 bytes:每天背 100 張的人一年約 9 MB,10 GB 大約是一千個這樣的人用一年。
   快到之前要把不同的同步金鑰分到幾個資料庫
+
+### 使用者裝置上的錯誤
+
+App 在使用者的手機、電腦上出錯時會自己回報(`src/lib/errorReport.ts` → `/api/errors`),印在 Cloudflare 的 Logs 裡:
+
+```json
+{"level":"error","source":"app","kind":"crash","page":"/deck","name":"TypeError","message":"Cannot read properties of undefined (reading 'length')",
+ "stack":["DeckDetail-C90jsJOC.js:1:2345"],"component":["DeckDetail-C90jsJOC.js:1:99"],"version":"2026.12.27（45977f0）","standalone":true,"browser":"Mozilla/5.0 (iPhone; …"}
+```
+
+- `kind` 是使用者看到什麼:`boot` 一打開就「字卡打不開」(先處理這種)、`crash` 用到一半跳出「出了點問題」或「字卡打不開」、
+  `shown` 畫面上說了「儲存失敗:…」、`uncaught` 沒有接住,使用者不一定看得到
+- **對回原始碼**:上線的程式是壓縮過的,`stack` 裡只有「哪個檔案:哪一行:第幾個字」。到 GitHub 的 Actions 打開那一版的部署
+  (`version` 括號裡是 commit 的短碼;`boot` 沒有版本,看檔名),下載 Artifacts 裡的 `sourcemaps`(留 90 天),解壓縮後:
+
+  ```bash
+  node scripts/trace.mjs ~/Downloads/sourcemaps DeckDetail-C90jsJOC.js:1:2345
+  ```
+
+- 不會回報的:沒有網路、裝置空間滿了、瀏覽器不讓網站存資料這類不是程式的問題;瀏覽器外掛自己的錯誤;使用者在隱私權政策頁關掉的。
+  同一個錯誤一次打開只送一份,最多五份
+- 送出去的只有錯誤的種類和位置。錯誤訊息裡引號內的字、中文日文都先拿掉(可能是使用者的單字),`page` 只留第一段(後面是牌組代號)。
+  要多送什麼,隱私權政策要一起改
 
 ### Cloudflare 的方案
 
@@ -214,7 +240,8 @@ migration 在新版上線**之前**套用,那段時間是舊版程式碼跑在�
 3. Play Console 的「應用程式完整性」頁有現成的 Digital Asset Links JSON,存成 `public/.well-known/assetlinks.json` 推上去。
    Android 靠它確認 App 和網站是同一個人的,沒有或不對的話,畫面最上面會一直掛著網址列。
    裡面的指紋要是「應用程式簽署金鑰」那一組(從 Play 裝的用它驗證);自己用 adb 裝來測的話,把「上傳金鑰」那一組也加進去
-4. 「資料安全」表單照隱私權政策填:不用註冊,沒有廣告和追蹤;開了同步才會上傳牌組與複習紀錄,在設定頁可以自己刪除
+4. 「資料安全」表單照隱私權政策填:不用註冊,沒有廣告和追蹤;開了同步才會上傳牌組與複習紀錄,在設定頁可以自己刪除;
+   當機紀錄(Crash logs)會收集、不分享給別人,使用者可以關掉
 
 **Microsoft Store**:一樣用 PWABuilder,打包 Windows 版。
 
@@ -229,7 +256,7 @@ migration 在新版上線**之前**套用,那段時間是舊版程式碼跑在�
 
 `public/_headers` 對每一個回應送出 CSP 等標頭,分享連結的頁面(`/import`,由 Worker 回)也有。CSP 只准自己網站的程式碼、樣式和連線:
 
-- 頁面裡不能寫 inline script(深淺色的那一小段放在 `public/theme-init.js`);React 的 `style={…}` 不受影響
+- 頁面裡不能寫 inline script(主程式之前跑的那一小段放在 `public/boot.js`);React 的 `style={…}` 不受影響
 - 要用外部的資源(字型、圖片、統計工具、付款頁)時,CSP 要加上那個網域,資源本身還要帶 CORP/CORS 標頭
   (下面「FSRS 參數」有說明)。隱私權政策寫了「沒有第三方的追蹤或分析工具」,加了就要改
 
@@ -544,6 +571,30 @@ curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=*/5+*+*+*+*"
 - 開始使用後會請瀏覽器不要在空間不足時清掉資料(`src/lib/storage.ts`)。Firefox 會跳視窗問人,那裡就不問
 - 瀏覽器封鎖了網站資料、空間滿到開不起來時,說明原因和辦法,不是整頁空白;使用說明、隱私權政策照樣看得到。
   載入超過 10 秒會出現「重新載入」
+
+### 支援的瀏覽器
+
+iPhone、iPad 的 iOS 15.4 以上;Chrome、Edge 92 以上;Firefox 98 以上;Mac 的 Safari 15.4 以上(大約 2022 年之後的版本)。
+每天的提醒在 iPhone 上要 iOS 16.4。
+
+- 打包時照這個範圍轉換語法(`vite.config.ts` 的 `TARGET`)。更舊的瀏覽器會看到「這個瀏覽器的版本太舊」和要更新到哪一版(`public/boot.js`):
+  少了產生代號、對話框這兩個功能,打得開也存不了東西。要改支援的範圍,這兩個地方和這一段要一起改
+- 樣式用到比較新的寫法時(`color-mix`、`:has`)要想一下舊的瀏覽器會怎樣:少一層淡底沒關係,字疊在一起就要補
+  (`src/styles/components.css` 最後一段)。值裡有 `var()` 的,在前面多寫一行備用值沒有用,要用 `@supports`
+
+### 打不開的時候
+
+主程式沒跑起來的話,畫面本來會是一片空白。`public/boot.js` 比主程式先跑,只用很舊的語法,負責把話說出來:
+
+- 網路慢,等了一秒還沒好:「載入中…」
+- 主程式下載不到(斷線、剛好在換版):「字卡沒有載入完成」
+- 主程式一跑就出錯,或整個 App 掛掉:「字卡打不開」,並自動回報
+- 瀏覽器太舊:說要更新到哪一版
+
+上面的「重新載入」不只是重新整理:裝置上存著的那一版可能就是壞的,只重新整理會一直拿到它。連得到伺服器時,
+會先把 service worker 拿掉、整個 App 重新下載,牌組和進度不受影響。**所以推了壞掉的一版,再推一版修好的就好**,使用者按一下就換過去。
+
+頁面標了不要自動翻譯(`translate="no"`):瀏覽器的翻譯會把卡片上的日文換成中文,還會改動畫面讓 App 出錯。
 
 ## 資料量大的時候
 

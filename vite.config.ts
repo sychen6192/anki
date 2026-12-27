@@ -18,13 +18,21 @@ function appVersion(): string {
 }
 process.env.VITE_APP_VERSION ??= appVersion()
 
+// 支援到多舊的瀏覽器(README「支援的瀏覽器」)。更舊的由 public/boot.js 說不能用,條件要和這裡一致
+const TARGET = ['chrome92', 'edge92', 'firefox98', 'safari15.4', 'ios15.4']
+
 // 「授權與資料來源」頁的套件清單:照主程式、web worker 實際打包的模組產生(見 vite-plugins/thirdPartyLicenses.ts)
 const licenses = thirdPartyLicenses()
 
 export default defineConfig(async ({ command }) => {
   // 每天提醒的推播處理(src/sw/reminder.ts)。開發伺服器沒有 service worker,不用打包
-  const reminder = command === 'build' ? await swScript('src/sw/reminder.ts', [licenses.worker()]) : null
+  const reminder = command === 'build' ? await swScript('src/sw/reminder.ts', TARGET, [licenses.worker()]) : null
   return {
+    build: {
+      target: TARGET,
+      // 錯誤回報裡的位置靠它對回原始碼(scripts/trace.mjs)。上線那次由 CI 打開、另外留著;public/.assetsignore 不讓它傳上網站
+      sourcemap: process.env.SOURCEMAPS === '1' ? 'hidden' : false,
+    },
     plugins: [
       react(),
       licenses.main,
@@ -78,6 +86,7 @@ export default defineConfig(async ({ command }) => {
           // 改成第一次用到時才抓、抓過就留著(之後離線也能匯入)。sw-reminder 由瀏覽器跟著 sw.js 一起存
           globIgnores: ['**/*.wasm', 'sw-reminder-*.js'],
           importScripts: reminder === null ? [] : [reminder.fileName],
+          sourcemap: false,
           runtimeCaching: [{
             urlPattern: /\.wasm$/,
             handler: 'CacheFirst',

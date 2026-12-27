@@ -1,7 +1,9 @@
 <!doctype html>
-<html lang="zh-TW">
+<!-- translate="no":瀏覽器的自動翻譯會把卡片上的日文換成中文,也會改動 React 正在用的節點,整頁出錯 -->
+<html lang="zh-TW" translate="no">
   <head>
     <meta charset="UTF-8" />
+    <meta name="google" content="notranslate" />
     <!-- viewport-fit=cover:沒有它,iOS 上所有 env(safe-area-inset-*) 都是 0 -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>字卡</title>
@@ -16,8 +18,8 @@
     <meta name="apple-mobile-web-app-title" content="字卡" />
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f2f7" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000" />
-    <!-- 先套好深淺色再畫第一格。頁面裡不能寫 inline script,會被 public/_headers 的 CSP 擋掉 -->
-    <script src="/theme-init.js"></script>
+    <!-- 先套好深淺色再畫第一格;App 跑不起來時由它說原因。頁面裡不能寫 inline script,會被 public/_headers 的 CSP 擋掉 -->
+    <script src="/boot.js"></script>
     <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48.png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon-180x180.png" />
   </head>

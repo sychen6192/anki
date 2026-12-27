@@ -146,6 +146,10 @@ button.row:disabled, button.row[aria-disabled="true"] { opacity: var(--disabled-
 .row:has(input:not(.switch):focus-visible, select:focus-visible) {
   outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius);
 }
+/* 沒有 :has 的瀏覽器:框畫在欄位自己身上 */
+@supports not selector(:has(*)) {
+  .row input:not(.switch):focus-visible, .row select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+}
 
 /* ---------- 表單 ---------- */
 /* 欄位底色跟著所在的底:直接放在灰底(頁面、sheet)上用白底,和搜尋框一致,placeholder 才有 4.5:1;
@@ -701,3 +705,13 @@ kbd {
 .rating-2 { background: var(--rate-hard-tint); color: var(--rate-hard-fg); }
 .rating-3 { background: var(--rate-good); color: #fff; }
 .rating-4 { background: var(--rate-easy-tint); color: var(--rate-easy-fg); }
+
+/* 不認得 color-mix 的瀏覽器(iOS 16.2、Chrome 111、Firefox 113 以前):用到它的底色整個不見。固定在畫面上的那幾條
+   沒有底色的話,捲到底下的內容會和它疊在一起。
+   在前面多寫一行備用的底色沒有用:值裡有 var() 的,瀏覽器一開始都當它有效,之後才發現不認得、變成透明。
+   前面的 html 是為了贏過後面才載入的頁面樣式 */
+@supports not (color: color-mix(in srgb, red, red)) {
+  html .nav-bar, html .review-actions { background: var(--bg); }
+  html .tabbar { background: var(--surface); }
+  html :is(.badge.new, .badge.learn, .badge.due, .card-tag, .streak, .bar-slot.selected) { background: var(--fill); }
+}

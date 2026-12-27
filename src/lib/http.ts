@@ -1,3 +1,10 @@
+/**
+ * 瀏覽器的「連不上」:Chrome 是 Failed to fetch,Safari 是 Load failed,Firefox 是 NetworkError…,傳到一半斷掉是 network error;
+ * 後兩個是分割出去的頁面下載不到
+ */
+const NETWORK_ERROR = /load failed|failed to fetch|network ?error|network request failed|(?:network|internet) connection|importing a module script failed|error loading dynamically imported/i
+export const isNetworkError = (message: string): boolean => NETWORK_ERROR.test(message)
+
 /** 遇到 429 最多再送幾次 */
 const MAX_RETRIES = 3
 /** Retry-After 沒給或亂給時等多久;給了也不等超過上限(畫面上的「同步中…」不能一直掛著) */

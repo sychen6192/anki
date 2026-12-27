@@ -1,13 +1,17 @@
+import { useState } from 'react'
 import { SHARE_DAYS, TRASH_DAYS } from '../../shared/limits'
 import { REMINDER_IDLE_DAYS } from '../../shared/reminder'
+import { Switch } from '../components/controls'
 import { ExternalLink } from '../components/ExternalLink'
 import { LegalContact, LegalPage } from '../components/LegalPage'
+import { errorReportsOn, setErrorReports } from '../lib/errorReport'
 
 /**
  * 隱私權政策。寫的是 App 實際的行為:改了會傳出去的東西、保留多久、刪除的方式,這一頁要一起改,
  * 並更新日期。App 商店也會連到這一頁(/privacy)
  */
 export default function PrivacyPage() {
+  const [reports, setReports] = useState(errorReportsOn)
   return (
     <LegalPage title="隱私權政策" updated="2026 年 12 月 27 日">
       <section className="guide-card card">
@@ -17,6 +21,7 @@ export default function PrivacyPage() {
           <li>沒有廣告，也沒有第三方的追蹤或分析工具；不會出售你的資料</li>
           <li>沒開啟同步時，牌組和複習紀錄只存在你的裝置上</li>
           <li>開啟了同步，雲端的資料隨時可以自己刪掉</li>
+          <li>App 出錯時會自動回報，不含你的單字，也可以關掉</li>
         </ul>
       </section>
 
@@ -55,6 +60,16 @@ export default function PrivacyPage() {
         <h2>查重音、唸讀音</h2>
         <p>匯入單字、新增卡片或自動標註重音時，單字和讀音會送到伺服器查字典，查完不會留下來。</p>
         <p>唸日文用的是裝置內建的語音。有些瀏覽器會把要唸的文字送到瀏覽器廠商的伺服器合成，那部分依該廠商的政策。</p>
+      </section>
+
+      <section className="guide-card card">
+        <h2>App 出錯的時候</h2>
+        <p>App 出錯時會自動告訴伺服器：哪一種錯誤、發生在程式的哪一行、在哪一頁、App 的版本和瀏覽器種類。我們靠這個知道要修什麼。</p>
+        <p>單字、牌組名稱、複習紀錄和同步金鑰都不會送，也不會和你的同步資料連在一起。幾天後就會自動刪除。不想送的話在這裡關掉，每台裝置分開設定。</p>
+        <label className="switch-line">
+          <span>自動回報錯誤</span>
+          <Switch label="自動回報錯誤" checked={reports} onChange={(on) => { setErrorReports(on); setReports(on) }} />
+        </label>
       </section>
 
       <section className="guide-card card">
