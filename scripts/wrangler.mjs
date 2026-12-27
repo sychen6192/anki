@@ -16,5 +16,5 @@ function wranglerBin() {
 }
 
 /** stdio:'inherit' 讓它直接問人、印在畫面上;要拿輸出就把第二個設成 'pipe' */
-export const wrangler = (args, stdio) =>
-  spawnSync(process.execPath, [wranglerBin(), ...args], { stdio, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 })
+export const wrangler = (args, stdio, env = {}) =>
+  spawnSync(process.execPath, [wranglerBin(), ...args], { stdio, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, env: { ...process.env, ...env } })
