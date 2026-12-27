@@ -1,5 +1,4 @@
-import { db } from '../db/db'
-import { countOf, decksToday } from '../db/queries'
+import { dueToday } from '../db/queries'
 import { isStandaloneApp } from './share'
 
 type BadgeNavigator = Navigator & {
@@ -28,9 +27,4 @@ export function setupBadge(): void {
     if (document.visibilityState !== 'hidden' || !isStandaloneApp()) return
     void dueToday().then(showBadge).catch(() => {})
   })
-}
-
-async function dueToday(): Promise<number> {
-  const decks = await db.decks.filter((d) => !d.deleted).toArray()
-  return [...(await decksToday(decks)).values()].reduce((n, d) => n + countOf(d.counts), 0)
 }

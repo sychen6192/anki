@@ -34,4 +34,11 @@ for path in / /import; do
   done
 done
 
-echo "✓ $base:API 路由與安全性標頭都正常"
+# 3) 資料庫的 migration 都套用了:提醒的公鑰存在最近一次 migration 建的表裡(第一次問會順便產生)
+reminder=$(curl -sS --max-time 10 "$base/api/reminder" || true)
+if [[ "$reminder" != *'"key":"'* ]]; then
+  echo "✗ $base/api/reminder 應該回 {\"key\":\"…\"},實際拿到:${reminder%%$'\n'*}。多半是 D1 的 migration 沒套用" >&2
+  exit 1
+fi
+
+echo "✓ $base:API 路由、安全性標頭、資料庫都正常"

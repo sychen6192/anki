@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
+import { swScript } from './vite-plugins/swScript'
 import { thirdPartyLicenses } from './vite-plugins/thirdPartyLicenses'
 import { LICENSES_FILE } from './src/lib/licenses'
 
@@ -20,10 +21,14 @@ process.env.VITE_APP_VERSION ??= appVersion()
 // 「授權與資料來源」頁的套件清單:照主程式、web worker 實際打包的模組產生(見 vite-plugins/thirdPartyLicenses.ts)
 const licenses = thirdPartyLicenses()
 
-export default defineConfig({
+export default defineConfig(async ({ command }) => {
+  // 每天提醒的推播處理(src/sw/reminder.ts)。開發伺服器沒有 service worker,不用打包
+  const reminder = command === 'build' ? await swScript('src/sw/reminder.ts', [licenses.worker()]) : null
+  return {
   plugins: [
     react(),
     licenses.main,
+    reminder?.plugin,
     VitePWA({
       // prompt:新版不自動接管,而是等使用者按「更新」才 skipWaiting。
       // 這也順帶解掉分割 chunk 的問題 —— 更新前舊 SW 一直供舊 chunk,
@@ -70,8 +75,9 @@ export default defineConfig({
         // 預設的 js/css/html 之外,授權頁讀的套件清單也要預先快取,離線打開授權頁才看得到
         globPatterns: ['**/*.{js,css,html}', LICENSES_FILE],
         // sql.js 的 wasm 約 1.2MB,只有匯入 .apkg 才用得到 — 不進 precache,
-        // 改成第一次用到時才抓、抓過就留著(之後離線也能匯入)
-        globIgnores: ['**/*.wasm'],
+        // 改成第一次用到時才抓、抓過就留著(之後離線也能匯入)。sw-reminder 由瀏覽器跟著 sw.js 一起存
+        globIgnores: ['**/*.wasm', 'sw-reminder-*.js'],
+        importScripts: reminder === null ? [] : [reminder.fileName],
         runtimeCaching: [{
           urlPattern: /\.wasm$/,
           handler: 'CacheFirst',
@@ -86,4 +92,5 @@ export default defineConfig({
   // worker 另外打包,主程式的外掛管不到:套件清單要另外收它用到的模組
   worker: { format: 'es', plugins: () => [licenses.worker()] },
   optimizeDeps: { exclude: ['fsrs-browser'] },
+  }
 })

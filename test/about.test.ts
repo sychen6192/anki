@@ -20,6 +20,7 @@ describe('回報問題的信', () => {
     expect(text).toContain('1 副牌組、1 個字、0 次複習')
     expect(text).toContain('已開啟')
     expect(text).toContain('push failed: 500')
+    expect(text).toContain('提醒：沒有打開')
     expect(text).not.toMatch(/abcd|efgh|秘密|猫|貓/)
   })
 

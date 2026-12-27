@@ -21,6 +21,8 @@ export default defineConfig({
   reporter: process.env.CI ? [['github'], ['list']] : 'list',
   use: {
     ...devices['Pixel 7'],
+    // 完整的 Chromium(新的 headless 模式):精簡版的 headless shell 永遠不給通知權限,每天的提醒測不了
+    channel: 'chromium',
     baseURL: `http://127.0.0.1:${PORT}`,
     locale: 'zh-TW',
     timezoneId: 'Asia/Taipei',

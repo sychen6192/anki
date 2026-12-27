@@ -12,8 +12,9 @@
     "binding": "ASSETS",
     "run_worker_first": ["/import", "/api/*"]
   },
-  // 每天台灣時間 02:41 清理過期的分享與刪掉很久的內容(worker/cleanup.ts)
-  "triggers": { "crons": ["41 18 * * *"] },
+  // 每五分鐘送到時間的複習提醒(worker/reminders.ts);每天台灣時間 02:41 清理過期的分享與刪掉很久的內容(worker/cleanup.ts)。
+  // worker 靠「*/」開頭分辨是哪一個(見 index.ts 的 scheduled)
+  "triggers": { "crons": ["*/5 * * * *", "41 18 * * *"] },
   "d1_databases": [
     // database_id 在 Task 14 執行 `wrangler d1 create` 後填入;local dev/test 不需要真 id
     { "binding": "DB", "database_name": "anki-pwa", "database_id": "466916b1-0856-49a5-8894-20dd3b5a8588" }
@@ -24,6 +25,7 @@
   // - 查空間(輸入金鑰時):一般一次輸入問一兩次,猜金鑰的才會打很多次
   // - 本機 wrangler dev 也會模擬這些限流器,但 worker 對 127.0.0.1 不限(見 overLimit)
   // - 分享:建立很少,讀取是點開連結;查重音:匯入一次 200 字一個請求
+  // - 提醒:打開 App、背完、改時間時各一個
   "ratelimits": [
     { "name": "SYNC_LIMITER", "namespace_id": "4101", "simple": { "limit": 60, "period": 10 } },
     { "name": "SUMMARY_LIMITER", "namespace_id": "4102", "simple": { "limit": 20, "period": 60 } },
@@ -31,7 +33,8 @@
     { "name": "LEGACY_KEY_LIMITER", "namespace_id": "4106", "simple": { "limit": 30, "period": 60 } },
     { "name": "SHARE_CREATE_LIMITER", "namespace_id": "4103", "simple": { "limit": 10, "period": 60 } },
     { "name": "SHARE_READ_LIMITER", "namespace_id": "4104", "simple": { "limit": 60, "period": 60 } },
-    { "name": "ACCENT_LIMITER", "namespace_id": "4105", "simple": { "limit": 60, "period": 10 } }
+    { "name": "ACCENT_LIMITER", "namespace_id": "4105", "simple": { "limit": 60, "period": 10 } },
+    { "name": "REMINDER_LIMITER", "namespace_id": "4107", "simple": { "limit": 20, "period": 60 } }
   ],
   "observability": { "enabled": true }
 }

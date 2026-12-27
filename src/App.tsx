@@ -2,6 +2,7 @@ import { Suspense, useEffect, useState } from 'react'
 import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom'
 import { db } from './db/db'
 import { setupBadge } from './lib/badge'
+import { setupReminder } from './lib/reminder'
 import { keepStorage, StorageBlockedError } from './lib/storage'
 import { setupAutoSync } from './lib/sync'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -184,6 +185,7 @@ export default function App() {
   useEffect(() => {
     setupAutoSync()
     setupBadge()
+    setupReminder()
     // 有東西了才請瀏覽器留著(只是路過看看的人不必);第一次建好牌組的人,下次打開或開始複習時再請(Review.tsx)
     void db.decks.count().then((n) => { if (n > 0) void keepStorage() }, () => {})
     // 開場閒下來後先把其他頁面抓回來,點分頁就不用等網路

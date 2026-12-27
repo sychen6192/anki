@@ -33,6 +33,7 @@ import { ListSection, Segmented, softDisabled, Switch } from '../components/cont
 import { ActionSheet, Sheet } from '../components/Sheet'
 import { useConfirm } from '../components/Confirm'
 import { DeletedDecks } from '../components/DeletedDecks'
+import { ReminderSection } from '../components/ReminderSection'
 import { ShareLinks } from '../components/ShareLinks'
 import {
   AlertIcon, BookIcon, CheckIcon, ChevronRightIcon, CodeIcon, DownloadIcon, FileIcon, InstallIcon, KeyIcon, LinkIcon, MailIcon, ShieldIcon,
@@ -637,6 +638,8 @@ export default function SettingsPage() {
           }} />
         </label>
       </ListSection>
+
+      <ReminderSection />
 
       <ListSection header="排程參數" footer={
         <>

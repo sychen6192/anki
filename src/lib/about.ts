@@ -1,4 +1,5 @@
 import { db } from '../db/db'
+import { reminderOn, reminderSupport, reminderTime } from './reminder'
 import { isStandaloneApp } from './share'
 import { countLocalContents, getSyncSpace } from './space'
 
@@ -27,6 +28,7 @@ export async function diagnostics(ua: string = navigator.userAgent): Promise<str
     `瀏覽器：${ua}`,
     `資料：${decks} 副牌組、${words} 個字、${logs} 次複習（${kept === true ? '瀏覽器不會自動清掉' : '瀏覽器空間不足時可能清掉'}）`,
     `同步：${space === '' ? '沒有開啟' : `已開啟，上次成功 ${last === undefined ? '（還沒有）' : new Date(Number(last.value)).toISOString()}`}`,
+    `提醒：${!reminderOn() ? '沒有打開' : `${reminderTime()}（${reminderSupport() === 'yes' ? `通知權限 ${Notification.permission}` : '這個瀏覽器不支援'}）`}`,
   ]
   if (error !== undefined) lines.push(`同步錯誤：${String(error.value)}`)
   return lines.join('\n')

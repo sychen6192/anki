@@ -7,6 +7,7 @@ import { LEECH_LAPSES } from '../db/queries'
 import { useInstall } from '../lib/install'
 import { isStandaloneApp } from '../lib/share'
 import { TRASH_DAYS } from '../../shared/limits'
+import { REMINDER_IDLE_DAYS } from '../../shared/reminder'
 import './guide.css'
 
 /** 說明頁。一句能講完的不寫兩句,寫不出具體內容的句子直接刪。 */
@@ -75,6 +76,12 @@ export default function GuidePage() {
             <tr><td><kbd>Esc</kbd></td><td>結束複習</td></tr>
           </tbody>
         </table>
+      </section>
+
+      <section className="guide-card card">
+        <h2>每天提醒</h2>
+        <p>在「設定」打開「每天提醒我複習」、選一個時間，到時候會跳通知說今天還有幾張。已經背完的日子不會提醒。</p>
+        <p className="hint">iPhone 和 iPad 要從主畫面打開的字卡才收得到。超過 {REMINDER_IDLE_DAYS} 天沒打開字卡就不再提醒，下次打開會自己接回來。</p>
       </section>
 
       <section className="guide-card card">

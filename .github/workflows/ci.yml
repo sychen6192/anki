@@ -43,7 +43,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps --only-shell chromium
+      # 要完整的 Chromium:精簡版(headless shell)不給通知權限,見 e2e/playwright.config.ts
+      - run: npx playwright install --with-deps --no-shell chromium
       - run: npm run e2e
       # 失敗時的操作紀錄(畫面、網路、console),下載後用 npx playwright show-trace 打開
       - uses: actions/upload-artifact@v4

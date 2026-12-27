@@ -3,6 +3,7 @@
 //   apple-touch-icon-180x180.png  滿版方塊(iPhone 會自己裁圓角;留著白角會在圓角裡露出白邊)
 //   maskable-icon-512x512.png     滿版方塊,圖案縮到中間的安全區(Android 會裁成圓形或各種形狀)
 //   pwa-64/192/512、favicon-48    圓角方塊、四角透明
+//   badge-96x96.png               Android 通知列的單色小圖示(系統只看透明度,彩色的會變成一塊白方塊)
 // 用法:node scripts/build-icons.mjs [輸出資料夾,預設 public]
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -162,4 +163,19 @@ await write(fullPng, 180, 'apple-touch-icon-180x180.png', true)
 await write(maskablePng, 512, 'maskable-icon-512x512.png', true)
 for (const size of [64, 192, 512]) await write(roundedPng, size, `pwa-${size}x${size}.png`, false)
 await write(faviconPng, 48, 'favicon-48.png', false)
+
+// 通知列的小圖示:照圖案的樣子另外畫(後面一張卡、前面一張卡,星星和兩行字挖空),只剩輪廓才認得出來
+const badge = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
+  <mask id="back" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96">
+    <rect width="96" height="96" fill="#fff"/><rect x="17" y="19" width="74" height="60" rx="14" transform="rotate(-9 54 49)"/>
+  </mask>
+  <mask id="front" maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96">
+    <rect width="96" height="96" fill="#fff"/>
+    <rect x="31" y="33" width="34" height="6.5" rx="3.2"/><rect x="31" y="45" width="17" height="6.5" rx="3.2"/>
+    <path d="M66 41l4.4 9 10 1.4-7.2 7 1.7 9.9-8.9-4.7-8.9 4.7 1.7-9.9-7.2-7 10-1.4z"/>
+  </mask>
+  <g mask="url(#back)"><rect x="10" y="24" width="64" height="50" rx="10" fill="#fff" transform="rotate(-24 48 52)"/></g>
+  <rect x="22" y="24" width="64" height="50" rx="10" fill="#fff" transform="rotate(-9 54 49)" mask="url(#front)"/>
+</svg>`
+await sharp(Buffer.from(badge)).resize(96, 96).png({ compressionLevel: 9 }).toFile(path.join(OUT, 'badge-96x96.png'))
 console.log(`maskable 縮放 ${zoom.toFixed(3)};輸出到 ${OUT}`)

@@ -3,7 +3,7 @@ import { db } from './db'
 import { State } from '../lib/fsrs'
 import { LEARN_AHEAD_MS, startOfToday, type QueueCounts } from '../lib/queue'
 import {
-  lastDayStarts, lastNDays, nextDayStart, prevDayStart, streakDays, trueRetention, type Retention,
+  dayStart, lastDayStarts, lastNDays, nextDayStart, prevDayStart, streakDays, trueRetention, type Retention,
 } from '../lib/stats'
 import type { CardRecord, DeckRecord, NoteRecord, ReviewLogRecord } from '../../shared/types'
 
@@ -88,6 +88,25 @@ export async function decksToday(
 }
 
 export const countOf = (c: QueueCounts): number => c.news + c.learn + c.rev
+
+/** 今天全部還有幾張(App 圖示上的數字、每天的提醒) */
+export async function dueToday(now = Date.now()): Promise<number> {
+  const decks = await db.decks.filter((d) => !d.deleted).toArray()
+  return [...(await decksToday(decks, now)).values()].reduce((n, d) => n + countOf(d.counts), 0)
+}
+
+/** 今天之後,第一個有東西要背的那一天(的起點);全部背完、也沒有新卡了就是 null */
+export async function nextBusyDay(now = Date.now()): Promise<number | null> {
+  const tomorrow = nextDayStart(startOfToday(now))
+  const decks = await db.decks.filter((d) => !d.deleted).toArray()
+  const firsts = await db.transaction('r', db.cards, () => Promise.all(decks.flatMap((d) => [
+    // 還有沒學過的:明天的額度一到就有
+    d.new_per_day > 0 ? activeCards(d.id, State.New).first().then((c) => c && tomorrow) : undefined,
+    ...[State.Learning, State.Relearning, State.Review].map((s) => activeCards(d.id, s).first().then((c) => c?.due)),
+  ])))
+  const first = Math.min(...firsts.filter((t) => t !== undefined))
+  return Number.isFinite(first) ? Math.max(tomorrow, dayStart(first)) : null
+}
 
 /**
  * 排今天的佇列需要的卡:到期的複習卡、所有學習中的卡、每副牌組最前面幾張新卡,加上今天答過的

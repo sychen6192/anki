@@ -1,4 +1,5 @@
 import { SHARE_DAYS, TRASH_DAYS } from '../../shared/limits'
+import { REMINDER_IDLE_DAYS } from '../../shared/reminder'
 import { ExternalLink } from '../components/ExternalLink'
 import { LegalContact, LegalPage } from '../components/LegalPage'
 
@@ -41,6 +42,13 @@ export default function PrivacyPage() {
         <h2>分享牌組</h2>
         <p>按「分享牌組」會把牌組名稱和單字上傳，產生一個連結，不包含複習進度。拿到連結的人都能看到內容、匯入自己的 App。</p>
         <p>連結可以在分享牌組的畫面或「設定」裡收回；沒收回的，{SHARE_DAYS} 天後失效。別人已經匯入的那一份不會跟著消失。</p>
+      </section>
+
+      <section className="guide-card card">
+        <h2>每天的提醒</h2>
+        <p>打開「每天提醒我複習」之後，伺服器會存瀏覽器給這台裝置的推播位址、你選的時間和時區，還有下一次該提醒的時間。這些和你的同步金鑰、牌組沒有連在一起。</p>
+        <p>時間到了，伺服器透過瀏覽器廠商（Google、Apple、Mozilla 或 Microsoft）的推播服務送一個空的訊號到你的裝置。通知裡的張數是裝置自己算的，推播服務看不到。</p>
+        <p>關掉提醒就馬上刪除。移除 App，或超過 {REMINDER_IDLE_DAYS} 天沒打開字卡，也會自動刪除。</p>
       </section>
 
       <section className="guide-card card">

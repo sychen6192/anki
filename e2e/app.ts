@@ -4,8 +4,8 @@ import { expect, test as base, type BrowserContext, type Page } from '@playwrigh
 export const KEY = /^[a-z2-9]{4}-[a-z2-9]{4}-[a-z2-9]{4}$/
 
 interface App {
-  /** 一台新的裝置:自己的 IndexedDB 和 service worker,和別台只能透過同步、分享連結往來 */
-  open: (path?: string) => Promise<Page>
+  /** 一台新的裝置:自己的 IndexedDB 和 service worker,和別台只能透過同步、分享連結往來。prepare:打開頁面之前先設定(權限…) */
+  open: (path?: string, prepare?: (context: BrowserContext) => Promise<unknown>) => Promise<Page>
   /** 這個測試裡本來就會有的錯誤(斷網、打開已經收回的連結) */
   expectErrors: (re: RegExp) => void
 }
@@ -17,9 +17,10 @@ export const test = base.extend<{ app: App }>({
     const expected: RegExp[] = []
     const contexts: BrowserContext[] = []
     await use({
-      open: async (path = '/') => {
+      open: async (path = '/', prepare) => {
         const context = await browser.newContext()
         contexts.push(context)
+        await prepare?.(context)
         context.on('weberror', (e) => problems.push(`${e.error().name}: ${e.error().message}`))
         context.on('console', (m) => { if (m.type() === 'error') problems.push(`${m.text()} (${m.location().url})`) })
         const page = await context.newPage()

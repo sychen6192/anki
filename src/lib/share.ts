@@ -124,6 +124,11 @@ export function isInAppBrowser(ua: string, maxTouchPoints = 0): boolean {
     || (/Macintosh/.test(ua) && maxTouchPoints > 1 && !/Safari\//.test(ua))
 }
 
+/** iPhone、iPad(iPad 的 Safari 預設送 Mac 的 UA,只能靠觸控點分開) */
+export function isIOS(ua: string, maxTouchPoints = 0): boolean {
+  return /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && maxTouchPoints > 1)
+}
+
 /**
  * 在這個瀏覽器匯入的資料,會不會和另外裝的字卡 App 分開存。
  * - iPhone/iPad:主畫面的 App 與 Safari(以及 iOS 上的 Chrome 等)各有各的儲存空間
@@ -135,9 +140,8 @@ export function isInAppBrowser(ua: string, maxTouchPoints = 0): boolean {
  * Android 的 Chrome/Firefox、桌機的 Chrome/Edge 與從它安裝的 App 共用資料,不必提醒。
  */
 export function storageSeparateFromApp(ua: string, maxTouchPoints: number, touchPrimary = false): boolean {
-  const iOS = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && maxTouchPoints > 1)
   const macSafari = /Macintosh/.test(ua) && /Version\/[\d.]+ .*Safari\//.test(ua)
     && !/Chrome\/|Chromium\/|Edg\/|Firefox\/|OPR\//.test(ua)
   const desktopFirefox = /Firefox\//.test(ua) && (/Macintosh/.test(ua) || (/X11/.test(ua) && !touchPrimary))
-  return iOS || macSafari || desktopFirefox || isInAppBrowser(ua, maxTouchPoints)
+  return isIOS(ua, maxTouchPoints) || macSafari || desktopFirefox || isInAppBrowser(ua, maxTouchPoints)
 }

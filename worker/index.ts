@@ -7,10 +7,12 @@ import { isStandardSyncKey } from '../shared/syncKey'
 import { MAX_FIELD_CHARS, SHARE_DAYS } from '../shared/limits'
 import { derivedId } from '../shared/derivedId'
 import { cleanup } from './cleanup'
+import { parseReminder, pushPublicKey, removeReminder, saveReminder, sendReminders } from './reminders'
 
 /** 限流器(wrangler.jsonc 的 ratelimits)。每一種的次數與時間窗不同,所以各自一個綁定 */
 type LimiterName =
   | 'SYNC_LIMITER' | 'SUMMARY_LIMITER' | 'LEGACY_KEY_LIMITER' | 'SHARE_CREATE_LIMITER' | 'SHARE_READ_LIMITER' | 'ACCENT_LIMITER'
+  | 'REMINDER_LIMITER'
 
 export type Env = {
   DB: D1Database
@@ -724,7 +726,31 @@ app.get('/api/share/:code', limit('SHARE_READ_LIMITER', 60), async (c) => {
   return c.json({ name: row.name, rows: JSON.parse(row.payload) })
 })
 
+// ---------- 每天提醒複習(見 worker/reminders.ts) ----------
+// 每個回應都帶公鑰:瀏覽器訂閱要用;裝置手上的訂閱是用舊金鑰訂的,也靠它發現、重新訂閱
+
+const siteOf = (c: AppContext): string => new URL(c.req.url).origin
+
+app.get('/api/reminder', limit('REMINDER_LIMITER', 60), async (c) => c.json({ key: await pushPublicKey(c.env.DB, siteOf(c)) }))
+
+app.put('/api/reminder', limit('REMINDER_LIMITER', 60), async (c) => {
+  const r = parseReminder(await c.req.json().catch(() => null))
+  if (r === null) return c.json({ error: 'invalid reminder' }, 400)
+  const key = await pushPublicKey(c.env.DB, siteOf(c))
+  await saveReminder(c.env.DB, r)
+  return c.json({ ok: true, key })
+})
+
+app.delete('/api/reminder', limit('REMINDER_LIMITER', 60), async (c) => {
+  const body = await c.req.json<{ endpoint?: unknown } | null>().catch(() => null)
+  if (typeof body?.endpoint !== 'string') return c.json({ error: 'invalid reminder' }, 400)
+  await removeReminder(c.env.DB, body.endpoint)
+  return c.json({ ok: true })
+})
+
 export default Object.assign(app, {
-  /** 每天一次的清理(wrangler.jsonc 的 triggers) */
-  scheduled: (_event: ScheduledController, env: Pick<Env, 'DB'>, ctx: ExecutionContext): void => { ctx.waitUntil(cleanup(env.DB)) },
+  /** wrangler.jsonc 的 triggers:每五分鐘送一次提醒,每天清理一次 */
+  scheduled: (event: ScheduledController, env: Pick<Env, 'DB'>, ctx: ExecutionContext): void => {
+    ctx.waitUntil(event.cron.startsWith('*/') ? sendReminders(env.DB) : cleanup(env.DB))
+  },
 })

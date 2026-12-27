@@ -14,6 +14,7 @@ import { errorText, humanizeSyncError, syncMessage } from '../lib/syncText'
 import { readLocal, writeLocal } from '../lib/localStore'
 import { showBadge } from '../lib/badge'
 import { useInstall } from '../lib/install'
+import { REMINDER_PROBLEM_TEXT, reminderOn, reminderSupport, reminderTime, turnOnReminder } from '../lib/reminder'
 import { useBusy } from '../lib/useBusy'
 import { Loading } from '../components/Loading'
 import { PageHeader } from '../components/PageHeader'
@@ -27,6 +28,7 @@ import './home.css'
 
 const KEY_HINT_DISMISSED = 'key-hint-dismissed'
 const INSTALL_HINT_DISMISSED = 'install-hint-dismissed'
+const REMINDER_HINT_DISMISSED = 'reminder-hint-dismissed'
 
 /** 牌組頁刪掉牌組之後回到首頁時帶著的:在這裡提示,可以馬上復原 */
 export interface DeletedDeckState { id: string; name: string; byKeyboard: boolean }
@@ -139,6 +141,7 @@ export default function DeckList() {
     () => readLocal(KEY_HINT_DISMISSED) === '1',
   )
   const [installHintDismissed, setInstallHintDismissed] = useState(() => readLocal(INSTALL_HINT_DISMISSED) === '1')
+  const [reminderHintDismissed, setReminderHintDismissed] = useState(() => readLocal(REMINDER_HINT_DISMISSED) === '1' || reminderOn())
   const install = useInstall()
   const [newKey, setNewKey] = useState<string | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -190,6 +193,13 @@ export default function DeckList() {
   // 能直接安裝的瀏覽器(Chrome、Edge…):背過一輪再提,一次只出現一條提示
   const showInstallHint = install !== null && !installHintDismissed && reviews.any && newKey === null
     && !showKeyHint && !showCloudDeleted
+  // 開始有固定在背了(連續兩天以上)才問要不要每天提醒;前面幾條提示都處理完才輪到它
+  const showReminderHint = !reminderHintDismissed && streak > 1 && newKey === null
+    && !showInstallHint && !showKeyHint && !showCloudDeleted && reminderSupport() === 'yes' && Notification.permission !== 'denied'
+  const hideReminderHint = () => {
+    writeLocal(REMINDER_HINT_DISMISSED, '1')
+    setReminderHintDismissed(true)
+  }
   // 偶爾一次同步失敗(捷運、電梯)不必嚇人:導覽列的小紅點就夠。超過一天沒同步成功才在首頁提醒
   // 從上次成功、或開始同步這組金鑰的時候算起(剛開啟同步第一次就失敗,不是「超過一天」)
   const stamp = (row: { value: number | string } | undefined) => (typeof row?.value === 'number' ? row.value : 0)
@@ -309,6 +319,22 @@ export default function DeckList() {
               writeLocal(INSTALL_HINT_DISMISSED, '1')
               setInstallHintDismissed(true)
             }}>略過</button>
+          </span>
+        </div>
+      )}
+
+      {showReminderHint && !showSyncProblem && (
+        <div className="notice">
+          <span className="notice-text">要每天提醒你複習嗎？背完的日子不會吵你。</span>
+          <span className="notice-actions">
+            <button className="link" onClick={() => {
+              hideReminderHint()
+              void turnOnReminder().then((problem) => toast.show(
+                problem === null ? `設定好了，每天 ${reminderTime()} 提醒你` : REMINDER_PROBLEM_TEXT[problem],
+                problem === null ? { label: '改時間', onClick: () => navigate('/settings') } : undefined,
+              ))
+            }}>提醒我</button>
+            <button className="link" onClick={hideReminderHint}>略過</button>
           </span>
         </div>
       )}
