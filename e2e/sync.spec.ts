@@ -1,4 +1,4 @@
-import { addTemplate, confirm, expect, menu, rate, startSync, syncNow, test } from './app'
+import { addTemplate, confirm, expect, menu, rate, startSync, syncNow, test, toast } from './app'
 
 test('兩台裝置:輸入金鑰就接上,進度、刪除、復原都會跟著走', async ({ app }) => {
   const phone = await app.open()
@@ -10,7 +10,7 @@ test('兩台裝置:輸入金鑰就接上,進度、刪除、復原都會跟著走
   await laptop.getByRole('button', { name: '在別台用過字卡？輸入同步金鑰' }).click()
   await laptop.getByRole('textbox', { name: '同步金鑰' }).fill(key.toUpperCase())
   await laptop.getByRole('button', { name: '連上' }).click()
-  await expect(laptop.getByText('已下載 1 副牌組、36 個字')).toBeVisible()
+  await expect(toast(laptop, '已下載 1 副牌組、36 個字')).toBeVisible()
 
   // 在第二台背一張,第一台看得到
   await laptop.getByRole('link', { name: '開始複習' }).click()
@@ -24,7 +24,7 @@ test('兩台裝置:輸入金鑰就接上,進度、刪除、復原都會跟著走
   await phone.getByRole('link', { name: /家人與稱呼.*36 個字/ }).click()
   await menu(phone, '刪除牌組')
   await confirm(phone, '刪除')
-  await expect(phone.getByText('已刪除「家人與稱呼」')).toBeVisible()
+  await expect(toast(phone, '已刪除「家人與稱呼」')).toBeVisible()
   await syncNow(phone)
   await syncNow(laptop)
   await laptop.getByRole('button', { name: /最近刪除的牌組/ }).click()

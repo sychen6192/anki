@@ -1,4 +1,4 @@
-import { addTemplate, confirm, expect, KEY, menu, rate, test } from './app'
+import { addTemplate, confirm, expect, KEY, menu, rate, test, toast } from './app'
 
 test('第一次打開:挑範本、背幾張、按錯復原,統計和首頁的數字都對', async ({ app }) => {
   const page = await app.open()
@@ -73,7 +73,7 @@ test('誤刪牌組:馬上復原,或之後到設定復原', async ({ app }) => {
   const remove = async () => {
     await menu(page, '刪除牌組')
     await confirm(page, '刪除')
-    await expect(page.getByText('已刪除「家人與稱呼」')).toBeVisible()
+    await expect(toast(page, '已刪除「家人與稱呼」')).toBeVisible()
   }
   const deck = page.getByRole('link', { name: /家人與稱呼.*36 個字/ })
 

@@ -1,4 +1,4 @@
-import { expect, test as base, type BrowserContext, type Page } from '@playwright/test'
+import { expect, test as base, type BrowserContext, type Locator, type Page } from '@playwright/test'
 
 /** 產生出來的同步金鑰 */
 export const KEY = /^[a-z2-9]{4}-[a-z2-9]{4}-[a-z2-9]{4}$/
@@ -69,6 +69,9 @@ export async function menu(page: Page, action: string): Promise<void> {
   await page.getByRole('button', { name: '更多動作' }).click()
   await page.getByRole('button', { name: action }).click()
 }
+
+/** 畫面底部的短暫提示。同一句也寫在給螢幕閱讀器唸的那一塊,直接用文字找會時有時無地找到兩個 */
+export const toast = (page: Page, text: string): Locator => page.locator('.toast', { hasText: text })
 
 /** 按確認框裡的按鈕 */
 export async function confirm(page: Page, label: string): Promise<void> {
