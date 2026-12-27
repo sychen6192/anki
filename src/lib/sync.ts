@@ -6,7 +6,7 @@ import type {
   SyncPush, SyncPullResponse, SyncPushResponse,
 } from '../../shared/types'
 import {
-  adoptSyncSpace, forgetDeletedSpace, generateSyncKey, getLastSyncSpace, getSyncSpace, rekeyConflicts, runPendingFold,
+  adoptSyncSpace, countUnsynced, forgetDeletedSpace, generateSyncKey, getLastSyncSpace, getSyncSpace, rekeyConflicts, runPendingFold,
 } from './space'
 import { fetchWithRetry } from './http'
 
@@ -153,7 +153,11 @@ async function mergeTable<T extends { id: string; updated_at: number }>(
   const written: Local<T>[] = []
   incoming.forEach((row, i) => {
     const mine = existing[i]
-    if (mine !== undefined && row.updated_at < mine.updated_at) return
+    if (mine !== undefined && row.updated_at < mine.updated_at) {
+      // 這台比較新、又早就推上去了,伺服器卻還是舊的:資料庫退回去過(見 noteRestore),再推一次
+      if (!mine.dirty) written.push({ ...mine, dirty: 1 })
+      return
+    }
     // 疊在本機那份上面:還沒更新的伺服器不認得的欄位(例如例句)不會被洗掉
     const merged = complete({ ...mine, ...row, dirty: 0 }, mine)
     if (mine === undefined || row.updated_at > mine.updated_at) written.push(merged)
@@ -321,33 +325,77 @@ async function pushDirty(space: string, fetchFn: typeof fetch, holdLogsAfter?: n
   }
 }
 
-/** tidied:併進來了,而且整理時改了幾列(要再推上去) */
-type PullOutcome = 'merged' | 'tidied' | 'switched' | 'moved'
+/** unsent:併進來了,而且有幾列要再推上去(整理時改過的、伺服器沒有的) */
+type PullOutcome = 'merged' | 'unsent' | 'switched' | 'moved'
+
+/** 上次看到的還原時間(見 shared/types.ts 的 SyncPullResponse.restored_at) */
+const RESTORED_AT = 'server_restored_at'
+/** 要從頭核對。做到一半斷線、關掉 App,下次再從頭來 —— 伺服器有哪些只記在記憶體裡 */
+const RECHECK = 'recheck_server'
+
+const SYNCED = [db.decks, db.notes, db.cards, db.review_logs, db.settings] as Table<{ dirty: 0 | 1 }, string>[]
 
 /**
  * 拉下 since 之後的變更併進本機,一頁一頁來,每併完一頁就把游標往前推 —— 中途斷線的話下次從那一頁接著拉。
  * 游標在拉的期間變了就不併、不寫游標(回 'moved'):被重設(還原備份、清空這台重新下載)時,
  * 這份資料只有舊游標之後的變更,併進來再把游標往前推,之前的東西就再也拉不到了;
  * 被別的同步往前推時,那一次已經併過。
+ *
+ * 從頭拉的時候順便核對:記下伺服器有哪些列,拉完之後,這台推上去過、它卻沒有的再推一次。
+ * 伺服器的資料庫從備份還原過就靠這個補齊(見 noteRestore)
  */
 async function pullOnce(space: string, fetchFn: typeof fetch): Promise<PullOutcome> {
+  if (await db.meta.get(RECHECK) !== undefined) await db.meta.delete('sync_cursor')
+  let onServer: Set<string> | null = null
   for (;;) {
     const since = Number((await db.meta.get('sync_cursor'))?.value ?? 0)
+    if (since === 0) onServer = new Set()
     // 不同空間是同一個網址:不能讓瀏覽器拿快取回答(伺服器也回 no-store,這裡再保險一次)
     const res = await fetchWithRetry(fetchFn, `/api/sync?since=${since}&limit=${PULL_PAGE}`, {
       headers: { 'x-sync-space': space }, cache: 'no-store',
     })
     if (!res.ok) throw await httpError('pull', res)
     const data: SyncPullResponse = await res.json()
+    if (await noteRestore(data, since) && since > 0) continue // 游標歸零了,從頭拉
     const more = data.more === true // 舊版伺服器不分頁,一次給全部
     // 不會發生;真的發生的話,寧可報錯也不要一直抓同一頁
     if (more && !(data.seq > since)) throw new Error('pull failed: no progress')
-    const outcome = await mergePage(space, since, data, more)
+    const outcome = await mergePage(space, since, data, more, onServer)
     if (outcome !== 'merged' || !more) return outcome
   }
 }
 
-function mergePage(space: string, since: number, data: SyncPullResponse, more: boolean): Promise<PullOutcome> {
+/**
+ * 伺服器的資料庫從備份還原過的話(scripts/restore-db.mjs),游標歸零、從頭核對:還原點之後推上去的它都沒有了,
+ * 照舊接著拉也會漏掉別台之後推的。每台都補,就只有「沒有任何一台還留著」的才會真的不見。
+ * 沒照腳本還原的沒有還原時間,計數器退到比游標還前面也看得出來。回傳是不是剛發現還原過
+ */
+function noteRestore(data: SyncPullResponse, since: number): Promise<boolean> {
+  return db.transaction('rw', [...SYNCED, db.meta], async () => {
+    const seen = Number((await db.meta.get(RESTORED_AT))?.value ?? 0)
+    const at = data.restored_at ?? seen // 沒有這一欄:沒還原過,或還沒更新的伺服器
+    if (data.seq >= since && at === seen) return false
+    await db.meta.put({ key: RESTORED_AT, value: at })
+    await db.meta.delete('sync_cursor')
+    // 還沒推過東西的(剛加入的裝置)沒有要補的,照一般的下載就好:中途斷線可以接著拉,不必從頭
+    const sent = await Promise.all(SYNCED.map((t) => t.where('dirty').equals(0).limit(1).count()))
+    if (sent.some((n) => n > 0)) await db.meta.put({ key: RECHECK, value: 1 })
+    return true
+  })
+}
+
+/** 這台推上去過、伺服器卻沒有的,標成待上傳 */
+async function resendMissing(onServer: ReadonlySet<string>): Promise<void> {
+  for (const table of SYNCED) {
+    const sent = await table.where('dirty').equals(0).primaryKeys()
+    await table.bulkUpdate(sent.filter((id) => !onServer.has(`${table.name}/${id}`)).map((key) => ({ key, changes: { dirty: 1 } })))
+  }
+}
+
+/** onServer:從頭拉的時候,到目前為止看到伺服器有哪些列(見 pullOnce);接著上次拉的是 null */
+function mergePage(
+  space: string, since: number, data: SyncPullResponse, more: boolean, onServer: Set<string> | null,
+): Promise<PullOutcome> {
   return db.transaction('rw', [db.decks, db.notes, db.cards, db.review_logs, db.settings, db.meta], async (): Promise<PullOutcome> => {
     // 同步進行中若金鑰被切換(換空間會清空本機),放棄把舊空間的 pull 併入新空間。
     // 在交易內讀 sync_space 與游標,與 setSyncSpace、還原備份、清空本機的交易互斥,杜絕競態。
@@ -362,22 +410,32 @@ function mergePage(space: string, since: number, data: SyncPullResponse, more: b
     const cards = await mergeTable(db.cards, data.cards, (c) => normalizeRow('cards', c))
     await mergeTable(db.settings, data.settings ?? []) // 還沒套 0005 migration 的舊伺服器不回這張表
     await mergeLogs(data.review_logs)
+    if (onServer !== null) {
+      for (const t of ['decks', 'notes', 'cards', 'review_logs', 'settings'] as const) {
+        for (const r of data[t] ?? []) onServer.add(`${t}/${r.id}`)
+      }
+    }
     // 整理要等全部拉完:牌組的墓碑在這一頁、「字已經搬到別副」在下一頁的話,現在整理會把那些字一起刪掉,
     // 而且刪除的時間比較新,之後拉到的那一頁反而贏不了它。只有真的合併到東西才需要,空的 pull 不必做
     const changed = data.decks.length + data.notes.length + data.cards.length > 0
-    let tidied = 0
+    let unsent = false
     if (more) {
       // 記著:全部拉完要整張表整理一次。中途斷線、關掉 App,下次接著拉完一樣會做
       if (changed) await db.meta.put({ key: RECONCILE_PENDING, value: 1 })
     } else {
       if (await db.meta.get(RECONCILE_PENDING) !== undefined) {
-        tidied = await reconcile()
+        unsent = await reconcile() > 0
         await db.meta.delete(RECONCILE_PENDING)
-      } else if (changed) tidied = await reconcile(new Set([...notes.map((n) => n.id), ...cards.map((c) => c.note_id)]))
+      } else if (changed) unsent = await reconcile(new Set([...notes.map((n) => n.id), ...cards.map((c) => c.note_id)])) > 0
+      if (onServer !== null) {
+        await resendMissing(onServer)
+        unsent = await countUnsynced() > 0
+        await db.meta.delete(RECHECK)
+      }
       await db.meta.put({ key: 'last_sync_at', value: Date.now() })
     }
     await db.meta.put({ key: 'sync_cursor', value: data.seq })
-    return tidied > 0 ? 'tidied' : 'merged'
+    return unsent ? 'unsent' : 'merged'
   })
 }
 
@@ -413,7 +471,7 @@ export async function syncNow(fetchFn: typeof fetch = fetch, opts?: { holdRecent
     // 才併得了 —— 合併當下那次同步失敗的話,就在之後第一次成功的同步做
     const folded = await runPendingFold()
     // 整理、併牌組時改過的列馬上推上去,別台才不會拿到還對不上的
-    if (folded > 0 || outcome === 'tidied') await pushDirty(space, fetchFn, holdLogsAfter)
+    if (folded > 0 || outcome === 'unsent') await pushDirty(space, fetchFn, holdLogsAfter)
     return folded > 0 ? { ok: true, folded } : { ok: true }
   } catch (e) {
     if (e instanceof SpaceDeletedError) {

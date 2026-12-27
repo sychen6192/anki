@@ -106,6 +106,15 @@ describe('/api/sync', () => {
     expect(out.decks[0].deleted).toBe(1)
   })
 
+  it('資料庫從備份還原過的話,每次 pull 都帶上還原的時間;沒有就不帶', async () => {
+    await push({ ...empty, decks: [deck()] })
+    expect(await pull()).not.toHaveProperty('restored_at')
+    await env.DB.prepare("INSERT INTO meta (key, value) VALUES ('restored_at', 1790000000)").run() // 見 scripts/restore-db.mjs
+    const out = await pull()
+    expect(out).toMatchObject({ restored_at: 1790000000, decks: [{ id: 'd1' }] })
+    expect((await pull(out.seq)).restored_at).toBe(1790000000)
+  })
+
   it('since 不是數字時回傳 400', async () => {
     const res = await app.request('/api/sync?since=abc', {}, env)
     expect(res.status).toBe(400)

@@ -68,6 +68,7 @@ export function makeSpace(opts: SpaceOptions) {
   const pushes: Row[] = []
   const late: Row[] = []
   let seq = 0
+  let restoredAt = 0
   let { random: rand } = opts
 
   /** part:寫到幾成就斷了 */
@@ -92,7 +93,7 @@ export function makeSpace(opts: SpaceOptions) {
     return {
       ...Object.fromEntries(TABLES.map((t) => [t, rows(t).filter((r) => end === null || r.server_seq <= end)
         .map(({ server_seq: _s, ...r }) => r)])),
-      seq: end ?? seq, ...(end === null ? {} : { more: true }),
+      seq: end ?? seq, ...(end === null ? {} : { more: true }), ...(restoredAt === 0 ? {} : { restored_at: restoredAt }),
     }
   }
   const failed = () => new Response('', { status: 400 }) // 4xx:客戶端不會自己等一下重試,測試不必等
@@ -158,7 +159,23 @@ export function makeSpace(opts: SpaceOptions) {
       }
     }
   }
-  return { on, sync, settle, views, purge, fetchFn, tables, pushes }
+  /**
+   * 記下伺服器現在的樣子,之後可以還原到這裡(D1 的 Time Travel)。還原時照 scripts/restore-db.mjs 記下時間、
+   * 計數器不退回去;byScript = false 是直接還原、什麼都沒做的
+   */
+  const backup = (): ((byScript?: boolean) => void) => {
+    const then = structuredClone(tables)
+    const at = seq
+    return (byScript = true) => {
+      for (const t of TABLES) {
+        tables[t].clear()
+        for (const [id, row] of then[t]) tables[t].set(id, { ...row })
+      }
+      if (byScript) restoredAt = Math.max(restoredAt + 1, Math.floor(clock / 1000))
+      else seq = at
+    }
+  }
+  return { on, sync, settle, views, purge, backup, fetchFn, tables, pushes }
 }
 
 const shared = (rows: Row[]): Row[] => rows

@@ -78,6 +78,18 @@ describe('deck', () => {
     expect(alive.map((c) => c.id)).not.toContain('twin')
   })
 
+  it('同一個方向有兩張刪掉的卡:復原的是背過的那張,不是 id 小的那張', async () => {
+    const deck = await createDeck('A')
+    const note = await createNote(deck.id, { expression: '猫', reading: '', meaning: '貓', reversed: true, accent: '' })
+    const rev = (await db.cards.where('note_id').equals(note.id).toArray()).find((c) => c.direction === 'reverse')!
+    await db.cards.update(rev.id, { reps: 5, state: 2 })
+    await db.cards.add({ ...rev, id: '0-twin', deleted: 1 }) // 排在前面,但沒背過
+    await softDeleteNote(note.id)
+    await restoreNote(note.id)
+    const alive = (await db.cards.toArray()).filter((c) => !c.deleted && c.direction === 'reverse')
+    expect(alive).toMatchObject([{ id: rev.id, reps: 5 }])
+  })
+
   it('最近刪除的牌組:超過 30 天、沒有字、內容已經被清掉的不列', async () => {
     const day = 86400_000
     const old = await createDeck('舊'); const empty = await createDeck('空'); const blank = await createDeck('清掉內容'); const fresh = await createDeck('新')

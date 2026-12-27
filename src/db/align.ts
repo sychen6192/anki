@@ -3,11 +3,11 @@ import type { Local } from './db'
 
 /**
  * 同一個字、同一個方向算數的那張。兩台各自離線開過反向卡就會有兩張:還在的留 id 最小的(舊版也是這樣挑,
- * 兩邊才不會各刪一張);都刪掉了,要救回來的也是 id 最小的
+ * 兩邊才不會各刪一張);都刪掉了,要救回來的是背得最多、標過已會的那張 —— 不能刪掉再復原,進度就沒了
  */
 function keeper(cards: readonly Local<CardRecord>[]): Local<CardRecord> | undefined {
-  const live = cards.filter((c) => !c.deleted)
-  return (live.length > 0 ? live : [...cards]).sort((a, b) => (a.id < b.id ? -1 : 1))[0]
+  const byId = [...cards].sort((a, b) => (a.id < b.id ? -1 : 1))
+  return byId.find((c) => !c.deleted) ?? byId.sort((a, b) => b.reps - a.reps || b.suspended - a.suspended)[0]
 }
 
 /**

@@ -58,8 +58,16 @@ export interface SyncPush {
   settings?: SettingRecord[]
 }
 
-/** more:後面還有,從 seq 接著拉(分頁時才有;舊版伺服器一次給全部) */
-export type SyncPullResponse = SyncPush & { settings: SettingRecord[]; seq: number; more?: true }
+export type SyncPullResponse = SyncPush & {
+  settings: SettingRecord[]; seq: number
+  /** 後面還有,從 seq 接著拉(分頁時才有;舊版伺服器一次給全部) */
+  more?: true
+  /**
+   * 資料庫上次從備份還原的時間(scripts/restore-db.mjs 記下的),沒還原過就沒有。和這台上次看到的不一樣,
+   * 就是伺服器退回去過:從頭核對一次,把它沒有的補上去(見 src/lib/sync.ts 的 pullOnce)
+   */
+  restored_at?: number
+}
 
 /** 會撞到別的空間的資料表(設定表的 id 在伺服器上帶空間前綴,不會撞) */
 export type ConflictTable = 'decks' | 'notes' | 'cards' | 'review_logs'

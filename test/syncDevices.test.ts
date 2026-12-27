@@ -20,27 +20,27 @@ async function review(noteId: string): Promise<void> {
 }
 const live = async () => (await db.notes.filter((n) => !n.deleted).toArray()).map((n) => n.expression).sort()
 
+/** 兩台都有同一副牌組、裡面幾個字 */
+async function twoDevices(...words: string[]) {
+  const space = makeSpace({ devices: 2 })
+  await space.on(0)
+  const deck = await createDeck('A')
+  const notes = []
+  for (const w of words) { wait(1000); notes.push(await createNote(deck.id, word(w))) }
+  await space.settle(1)
+  wait(MIN)
+  return { space, deck, notes }
+}
+/** 全部同步完:每台與伺服器一模一樣,沒有對不上的 */
+async function same(space: ReturnType<typeof makeSpace>) {
+  await space.settle()
+  const views = await space.views()
+  for (const [who, view] of Object.entries(views)) expect(view, who).toEqual(views['伺服器'])
+  expect(await problems(true)).toEqual([])
+}
+
 describe('兩台各自離線改過,再同步', () => {
   useDevices()
-
-  /** 兩台都有同一副牌組、裡面幾個字 */
-  async function twoDevices(...words: string[]) {
-    const space = makeSpace({ devices: 2 })
-    await space.on(0)
-    const deck = await createDeck('A')
-    const notes = []
-    for (const w of words) { wait(1000); notes.push(await createNote(deck.id, word(w))) }
-    await space.settle(1)
-    wait(MIN)
-    return { space, deck, notes }
-  }
-  /** 全部同步完:每台與伺服器一模一樣,沒有對不上的 */
-  async function same(space: ReturnType<typeof makeSpace>) {
-    await space.settle()
-    const views = await space.views()
-    for (const [who, view] of Object.entries(views)) expect(view, who).toEqual(views['伺服器'])
-    expect(await problems(true)).toEqual([])
-  }
 
   it('字搬到別副、舊牌組刪掉,另一台剛好複習過那個字:卡片跟著過去,那次複習也還在', async () => {
     const { space, deck, notes: [n] } = await twoDevices('犬')
@@ -103,6 +103,18 @@ describe('兩台各自離線改過,再同步', () => {
     await same(space)
     expect(await live()).toEqual(['犬', '猫'])
     expect(await cardOf(n.id)).toMatchObject({ reps: 1 })
+  })
+
+  it('刪掉再復原,中間另一台改了一個字:改的留著', async () => {
+    const { space, deck, notes: [n] } = await twoDevices('犬', '猫')
+    await space.on(0); await softDeleteDeck(deck.id)
+    wait(MIN)
+    await space.on(1); await updateNote(n.id, { meaning: '狗狗' })
+    wait(MIN)
+    await space.on(0); await restoreDeck(deck.id)
+    await same(space)
+    expect(await live()).toEqual(['犬', '猫'])
+    expect(await db.notes.get(n.id)).toMatchObject({ meaning: '狗狗' })
   })
 
   it('兩台都刪了同一副,晚刪的那台不知道新加的字:復原時全部都回來', async () => {
@@ -287,5 +299,84 @@ describe('舊版 App 留下的字(沒有例句那一欄)', () => {
     expect((await db.notes.get(n.id))!.example).toBe('犬がいる。')
     await updateNote(n.id, { example: '' }) // 知道有、自己清掉的才寫空白
     expect((await db.notes.get(n.id))!.example).toBe('')
+  })
+})
+
+describe('伺服器的資料庫從備份還原到比較早的時候', () => {
+  useDevices()
+
+  /** 備份之後兩台又做了各種事、都同步了,然後伺服器還原 */
+  async function restored(byScript: boolean) {
+    const { space, deck, notes: [n, gone] } = await twoDevices('犬', '猫')
+    const restore = space.backup()
+    await space.on(0)
+    const added = await createNote(deck.id, word('鳥'))
+    await review(n.id); await review(added.id)
+    await space.on(1); await softDeleteNote(gone.id); await createDeck('B')
+    await space.settle(2)
+    const before = await space.views()
+    const logs = [...space.tables.review_logs.keys()].sort()
+    restore(byScript)
+    expect(space.tables.notes.has(added.id)).toBe(false)
+    expect(space.tables.review_logs.size).toBe(0)
+    return { space, deck, before, logs }
+  }
+
+  it.each([true, false])('備份之後新增的、複習的、刪掉的,第一台同步的時候就補回去了(照腳本還原:%s)', async (byScript) => {
+    const { space, before, logs } = await restored(byScript)
+    await space.sync(0)
+    expect((await space.views())['伺服器']).toEqual(before['伺服器'])
+    expect([...space.tables.review_logs.keys()].sort()).toEqual(logs)
+    await same(space)
+    expect(await space.views()).toEqual(before)
+    // 核對一次就好,之後照常
+    const pushed = space.pushes.length
+    const asked: string[] = []
+    await space.on(1)
+    await syncNow((async (input: never, init?: RequestInit) => { asked.push(String(input)); return space.fetchFn(input, init) }) as typeof fetch)
+    expect(asked).toHaveLength(1)
+    expect(asked[0]).not.toContain('since=0&')
+    expect(space.pushes.length).toBe(pushed)
+  })
+
+  it('還原之後、另一台同步之前,這台已經推了新的:另一台兩邊都不會漏', async () => {
+    const { space, deck, before } = await restored(true)
+    await space.on(0)
+    for (const w of ['馬', '牛', '羊']) await createNote(deck.id, word(w))
+    await space.sync(0)
+    await space.sync(1)
+    expect(await live()).toEqual(['犬', '鳥', '馬', '牛', '羊'].sort())
+    await same(space)
+    // 之前的卡片(含複習進度)一張都沒變
+    const after = (await space.views())['伺服器'].cards
+    for (const c of before['伺服器'].cards) expect(after).toContainEqual(c)
+  })
+
+  it('核對到一半斷線:下次從頭來,一樣補得齊', async () => {
+    const { space, before } = await restored(true)
+    await space.on(0)
+    let gets = 0
+    const flaky = (async (input: never, init?: RequestInit) => {
+      if (init?.method !== 'POST' && ++gets === 2) throw new TypeError('Failed to fetch')
+      return space.fetchFn(input, init)
+    }) as typeof fetch
+    expect((await syncNow(flaky)).ok).toBe(false)
+    expect(space.tables.review_logs.size).toBe(0)
+    await space.sync(0)
+    expect((await space.views())['伺服器']).toEqual(before['伺服器'])
+  })
+
+  it('還原過之後才加入的裝置:照常下載,不會多推什麼', async () => {
+    const { space, before } = await restored(true)
+    await space.settle(2)
+    const fresh = makeSpace({ devices: 1 })
+    await fresh.on(0) // 全新的一台,接到同一個伺服器
+    await db.meta.put({ key: 'sync_space', value: 'testkey' })
+    const pushed = space.pushes.length
+    const asked: string[] = []
+    expect(await syncNow((async (input: never, init?: RequestInit) => { asked.push(String(input)); return space.fetchFn(input, init) }) as typeof fetch)).toEqual({ ok: true })
+    expect(asked).toHaveLength(1)
+    expect(space.pushes.length).toBe(pushed)
+    expect(await live()).toEqual(before['伺服器'].notes.filter((r) => !r.deleted).map((r) => r.expression as string).sort())
   })
 })

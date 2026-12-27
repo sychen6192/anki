@@ -13,6 +13,7 @@ const TABLES = ['decks', 'notes', 'cards', 'review_logs', 'settings'] as const
 function makeServer(pageSize: number) {
   const tables: Record<string, Map<string, Row>> = Object.fromEntries(TABLES.map((t) => [t, new Map()]))
   let seq = 0
+  let restoredAt: number | undefined
   const requests: { since: number; limit: string | null }[] = []
   /** 第幾次 GET 要斷線(從 1 算) */
   let failAt = 0
@@ -36,13 +37,13 @@ function makeServer(pageSize: number) {
       .filter((r) => r.server_seq > since).sort((a, b) => a.server_seq - b.server_seq)]))
     const full = TABLES.filter((t) => after[t].length > pageSize)
     const end = full.length === 0 ? null : Math.min(...full.map((t) => after[t][pageSize - 1].server_seq))
-    const out: Row = { seq: end ?? seq, ...(end !== null ? { more: true } : {}) }
+    const out: Row = { seq: end ?? seq, ...(end !== null ? { more: true } : {}), restored_at: restoredAt }
     for (const t of TABLES) {
       out[t] = after[t].filter((r) => end === null || r.server_seq <= end).map(({ server_seq: _s, ...rest }) => rest)
     }
     return new Response(JSON.stringify(out))
   }) as typeof fetch
-  return { fetchFn, tables, requests, put, failOn(n: number) { failAt = n }, seq: () => seq }
+  return { fetchFn, tables, requests, put, failOn(n: number) { failAt = n }, restored(at?: number) { restoredAt = at }, seq: () => seq }
 }
 
 const note = (id: string, deck: string, over: Partial<NoteRecord> = {}): NoteRecord => ({
@@ -104,6 +105,35 @@ describe('分頁下載', () => {
     expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
     expect(server.requests[seen].since).toBe(cursor)
     expect(await db.notes.count()).toBe(12)
+  })
+
+  it('伺服器還原過:剛加入的裝置中途斷線,照樣從斷的那一頁接著拉;推過東西的核對到一半斷線,就從頭核對', async () => {
+    const server = makeServer(4)
+    server.put('decks', { id: 'd1', name: 'A', new_per_day: 20, updated_at: 1000, deleted: 0 })
+    for (let i = 0; i < 12; i++) server.put('notes', note(`n${i}`, 'd1'))
+    server.restored(100)
+    /** 拉到第二頁斷線、再同步一次;回傳第二次從哪裡開始 */
+    const interrupted = async (at: number) => {
+      server.failOn(server.requests.length + at)
+      expect((await syncNow(server.fetchFn)).ok).toBe(false)
+      const seen = server.requests.length
+      expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
+      return server.requests[seen].since
+    }
+    expect(await interrupted(2)).toBeGreaterThan(0)
+    expect(await db.notes.count()).toBe(12)
+
+    server.tables.notes.delete('n3') // 又還原一次,這台有的它沒有了
+    server.restored(200)
+    expect(await interrupted(3)).toBe(0) // 第 1 次:發現還原過;第 2、3 次:從頭拉的前兩頁
+    expect(server.tables.notes.has('n3')).toBe(true)
+    // 核對完就好了,之後照常只拉新的;伺服器換回沒有這一欄的舊版也一樣
+    for (const at of [200, undefined]) {
+      server.restored(at)
+      const seen = server.requests.length
+      expect(await syncNow(server.fetchFn)).toEqual({ ok: true })
+      expect(server.requests.slice(seen).map((r) => r.since > 0)).toEqual([true])
+    }
   })
 
   it('牌組的墓碑和「字已經搬到別副」落在不同頁:搬走的字不會跟著牌組一起刪掉', async () => {

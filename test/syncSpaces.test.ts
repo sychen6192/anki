@@ -376,12 +376,11 @@ describe('複習時的延遲同步有上限', () => {
   it('一直延後的話,從第一次要求起最多等 MAX_SYNC_WAIT_MS 就同步', async () => {
     await setSyncSpace('aaaa-aaaa-aaaa')
     await createDeck('A')
+    const server = makeSpacesServer()
     let posts = 0
-    const counting = (async (_input: any, init?: any) => {
+    const counting = (async (input: any, init?: any) => {
       if (init?.method === 'POST') posts += 1
-      return new Response(JSON.stringify(
-        init?.method === 'POST' ? { ok: true, skipped: [] } : { decks: [], notes: [], cards: [], review_logs: [], settings: [], seq: 0 },
-      ))
+      return server.fetchFn(input, init)
     }) as typeof fetch
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {
@@ -429,6 +428,7 @@ describe('等到上限才推的那一次:最近的複習紀錄先留著', () => 
       await vi.advanceTimersByTimeAsync(12_000) // 補推
       await settle(() => onServer() === 7)
       expect(onServer()).toBe(7)
+      await settle(() => false) // 推完還會拉一次:等它收尾,不然會寫進下一個測試的資料庫
     } finally {
       vi.useRealTimers()
     }

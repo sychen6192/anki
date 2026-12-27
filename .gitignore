@@ -8,3 +8,5 @@ dist/
 node_modules/.tsbuild/
 scripts/accents.txt
 scripts/accent-dict.sql
+# 還原資料庫做到一半的進度(scripts/restore-db.mjs)
+.restore-db.json

@@ -508,7 +508,10 @@ app.get('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
   const db = c.env.DB
   // 先記下計數器走到哪,每張表都只讀到這裡。表是一張一張讀的:讀的期間別台又推了東西,前面讀過的表沒有它、
   // 後面的有 —— 這一頁的終點照後面的算,前面漏掉的那一列就再也拉不到了。晚到的留給下一次
-  const upto = (await db.prepare("SELECT value FROM meta WHERE key = 'seq'").first<{ value: number }>())!.value
+  const meta = await db.prepare("SELECT key, value FROM meta WHERE key IN ('seq', 'restored_at')").all<{ key: string; value: number }>()
+  const metaOf = (key: string) => meta.results.find((m) => m.key === key)?.value
+  const upto = metaOf('seq')!
+  const restoredAt = metaOf('restored_at')
   type Row = Record<string, unknown> & { server_seq: number; namespace: string }
   const read = async (table: TableName): Promise<Row[]> => {
     const sql = `SELECT * FROM ${table} WHERE namespace = ? AND server_seq > ? AND server_seq <= ?`
@@ -536,6 +539,7 @@ app.get('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
     settings: page<SettingRecord>('settings').map((s) => ({ ...s, id: settingClientId(space, s.id) })),
     seq: end ?? upto,
     ...(end !== null ? { more: true as const } : {}),
+    ...(restoredAt !== undefined ? { restored_at: restoredAt } : {}),
   }
   return c.json(resp)
 })

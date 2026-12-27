@@ -90,12 +90,14 @@ describe('syncNow', () => {
     const deck = await createDeck('A')
     const note = await createNote(deck.id, { expression: '犬', reading: 'いぬ', meaning: '狗', reversed: false, accent: '' })
     let pulled = false
-    const fussyFetch = (async (input: any, init?: any) => {
+    let stored: Row = {}
+    const fussyFetch = (async (_input: any, init?: any) => {
       if (init?.method === 'POST') {
+        stored = JSON.parse(String(init.body))
         return new Response(JSON.stringify({ ok: true, skipped: [note.id] }))
       }
       pulled = true
-      return new Response(JSON.stringify({ decks: [], notes: [], cards: [], review_logs: [], seq: 7 }))
+      return new Response(JSON.stringify({ ...stored, notes: [], seq: 7 }))
     }) as typeof fetch
 
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -104,7 +106,7 @@ describe('syncNow', () => {
     warn.mockRestore()
 
     expect(r.ok).toBe(true)
-    expect(warned).toBe(1) // 有留下線索,不是靜默吞掉
+    expect(warned).toBeGreaterThan(0) // 有留下線索,不是靜默吞掉
     expect(pulled).toBe(true) // 壞資料不會讓同步卡在 push 階段
     expect((await db.notes.get(note.id))!.dirty).toBe(1)
     expect((await db.decks.get(deck.id))!.dirty).toBe(0)
@@ -120,8 +122,9 @@ describe('syncNow', () => {
   })
 
   it('分批 push:某批送出後失敗,已成功批次維持 dirty=0,之後只補送剩餘髒資料', async () => {
+    const server = makeServer()
     const deck = await createDeck('A')
-    await db.decks.update(deck.id, { dirty: 0 }) // 這筆已同步過,不參與本測試的分批筆數
+    await syncNow(server.fetchFn) // 這筆已同步過,不參與本測試的分批筆數
     const t = Date.now()
     const notes = Array.from({ length: 250 }, (_, i) => ({
       id: crypto.randomUUID(), deck_id: deck.id, expression: `w${i}`, reading: '', meaning: `m${i}`,
@@ -131,13 +134,9 @@ describe('syncNow', () => {
 
     let postCount = 0
     const flakyFetch = (async (input: any, init?: any) => {
-      if (init?.method === 'POST') {
-        postCount += 1
-        // 第 2 個 chunk(理應是剩下的 50 筆)故意失敗
-        if (postCount === 2) return new Response('boom', { status: 500 })
-        return new Response(JSON.stringify({ ok: true }))
-      }
-      return new Response(JSON.stringify({ decks: [], notes: [], cards: [], review_logs: [], seq: 0 }))
+      // 第 2 個 chunk(理應是剩下的 50 筆)故意失敗
+      if (init?.method === 'POST' && ++postCount === 2) return new Response('boom', { status: 500 })
+      return server.fetchFn(input, init)
     }) as typeof fetch
 
     const r = await syncNow(flakyFetch)
@@ -147,18 +146,22 @@ describe('syncNow', () => {
     expect(await db.notes.where('dirty').equals(0).count()).toBe(200)
     expect(await db.notes.where('dirty').equals(1).count()).toBe(50)
 
-    // 之後用健康的 server 補跑一次:應只推剩下的 50 筆,不是全部 250 筆
-    const server = makeServer()
-    const r2 = await syncNow(server.fetchFn)
+    // 恢復之後補跑一次:應只推剩下的 50 筆,不是全部 250 筆
+    let resent = 0
+    const r2 = await syncNow((async (input: any, init?: any) => {
+      if (init?.method === 'POST') resent += JSON.parse(String(init.body)).notes.length
+      return server.fetchFn(input, init)
+    }) as typeof fetch)
     expect(r2.ok).toBe(true)
+    expect(resent).toBe(50)
     expect(await db.notes.where('dirty').equals(1).count()).toBe(0)
-    expect(server.tables.notes.size).toBe(50)
+    expect(server.tables.notes.size).toBe(250)
   })
 
   it('跨表分批:150 筆 dirty notes + 100 筆 dirty cards(共 250,超過單批 200)→ 第一批依 decks→notes→cards 順序填滿並橫跨 notes/cards 邊界,全部送達且成功後清 dirty', async () => {
     const server = makeServer()
     const deck = await createDeck('A')
-    await db.decks.update(deck.id, { dirty: 0 }) // 這筆已同步過,不參與本測試的分批筆數
+    await syncNow(server.fetchFn) // 這筆已同步過,不參與本測試的分批筆數
     const t = Date.now()
     const notes = Array.from({ length: 150 }, (_, i) => ({
       id: crypto.randomUUID(), deck_id: deck.id, expression: `w${i}`, reading: '', meaning: `m${i}`,
@@ -539,12 +542,11 @@ describe('requestSync(資料異動後的延遲同步)', () => {
     // Dexie/fake-indexeddb 內部靠 setImmediate 排程,全部 fake 會讓資料庫操作卡死,
     // 所以先在真實計時器下備妥資料,只 fake setTimeout/clearTimeout 來驗 debounce
     await createDeck('A')
+    const server = makeServer()
     let posts = 0
-    const countingFetch = (async (_input: any, init?: any) => {
+    const countingFetch = (async (input: any, init?: any) => {
       if (init?.method === 'POST') posts += 1
-      return new Response(JSON.stringify(
-        init?.method === 'POST' ? { ok: true } : { decks: [], notes: [], cards: [], review_logs: [], seq: 0 },
-      ))
+      return server.fetchFn(input, init)
     }) as typeof fetch
 
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })

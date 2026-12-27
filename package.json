@@ -6,6 +6,7 @@
     "dev": "vite",
     "dev:worker": "wrangler dev",
     "build": "tsc -b && vite build",
+    "db:restore": "node scripts/restore-db.mjs",
     "deploy": "npm run build && node scripts/deploy.mjs",
     "e2e": "npm run build && playwright test --config e2e/playwright.config.ts",
     "icons": "node scripts/build-icons.mjs",

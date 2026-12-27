@@ -1,10 +1,5 @@
-import { fileURLToPath } from 'node:url'
 import { defineConfig, devices } from '@playwright/test'
-
-const root = fileURLToPath(new URL('..', import.meta.url))
-const PORT = 8799
-// 自己的本機資料庫,不碰 `npm run dev:worker` 用的那份
-const STATE = '.wrangler/e2e'
+import { PORT, ROOT, STATE } from './server'
 
 /**
  * 端對端測試:打包好的 App 跑在 wrangler dev 上(真的 Worker、D1、標頭、service worker),用瀏覽器走一遍使用者會走的路。
@@ -12,7 +7,7 @@ const STATE = '.wrangler/e2e'
  */
 export default defineConfig({
   testDir: '.',
-  outputDir: `${root}/node_modules/.e2e`,
+  outputDir: `${ROOT}/node_modules/.e2e`,
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
@@ -34,7 +29,7 @@ export default defineConfig({
     launchOptions: { env: { ...process.env, LC_ALL: 'C.UTF-8' } as Record<string, string> },
   },
   webServer: {
-    cwd: root,
+    cwd: ROOT,
     // 有 CI 這個變數,wrangler 就不會停下來問「要不要套用 migration」
     env: { CI: '1', WRANGLER_SEND_METRICS: 'false' },
     // wrangler dev 偶爾一啟動就自己結束(試過約六十次一次,沒有訊息),重來就好;不重試的話 CI 會無緣無故紅燈、擋住部署

@@ -22,6 +22,25 @@ const live = async () => {
   return { decks: pick(await db.decks.toArray()), notes: pick(await db.notes.toArray()), cards: pick(await db.cards.toArray()) }
 }
 
+/**
+ * 刪掉再復原之後,什麼都不能變。只有一種例外:兩台各自開過反向卡,同一個方向有兩張(整理時刪掉一張),
+ * 復原時可能換成另一張 —— 一樣只有一張,而且背過的次數不能比原本少
+ */
+async function expectSame(before: Awaited<ReturnType<typeof live>>): Promise<void> {
+  const after = await live()
+  const count = new Map<string, number>()
+  const side = (c: { note_id: string; direction: string }) => `${c.note_id}/${c.direction}`
+  for (const c of await db.cards.toArray()) count.set(side(c), (count.get(side(c)) ?? 0) + 1)
+  const split = (s: typeof before) => ({
+    ...s,
+    cards: s.cards.filter((c) => count.get(side(c)) === 1),
+    twins: s.cards.filter((c) => count.get(side(c)) !== 1).map((c) => `${side(c)}/${c.deck_id}`).sort(),
+  })
+  expect(split(after), '刪掉再復原').toEqual(split(before))
+  const reps = new Map(after.cards.map((c) => [side(c), c.reps]))
+  for (const c of before.cards) expect(reps.get(side(c)), '復原後的進度').toBeGreaterThanOrEqual(c.reps)
+}
+
 /** 使用者會做的一件事 */
 async function act(rand: Random): Promise<void> {
   wait(1 + Math.floor(rand() * MIN))
@@ -68,11 +87,11 @@ async function act(rand: Random): Promise<void> {
       await restoreNote(note.id)
     } else {
       await softDeleteDeck(deck.id)
-      const words = before.notes.filter((n) => n.deck_id === deck.id).length
-      expect((await deletedDecks()).find((d) => d.id === deck.id)?.words ?? 0, '最近刪除列的字數').toBe(words)
-      expect(await restoreDeck(deck.id), '救回來的字數').toBe(words)
+      const listed = (await deletedDecks()).find((d) => d.id === deck.id)?.words ?? 0
+      if (sound) expect(listed, '最近刪除列的字數').toBe(before.notes.filter((n) => n.deck_id === deck.id).length)
+      expect(await restoreDeck(deck.id), '救回來的字數').toBe(listed)
     }
-    if (sound) expect(await live(), '刪掉再復原').toEqual(before)
+    if (sound) await expectSame(before)
     return
   }
   if (r < 0.95) return void await softDeleteDeck(deck.id)
@@ -86,12 +105,19 @@ async function run(seed: number, devices: number, skew: number): Promise<void> {
   const space = makeSpace({ devices, random: rand, skews: Array.from({ length: devices }, () => Math.floor((rand() - 0.5) * 2 * skew)) })
   // 上次同步有沒有拉完整:沒拉完的話,字到了、卡片還沒到是正常的
   const whole = Array(devices).fill(true)
+  // 伺服器在哪一輪備份、哪一輪還原(有的種子不還原)
+  const [backupAt, restoreAt] = [Math.floor(rand() * 8), 4 + Math.floor(rand() * 16)]
+  let restore = space.backup()
+  let rewound = false
   for (let round = 0; round < 12; round++) {
+    if (round === backupAt) restore = space.backup()
+    if (round === restoreAt && restoreAt > backupAt) { restore(); rewound = true }
     const d = Math.floor(rand() * devices)
     await space.on(d)
     for (let i = 0; i < 1 + Math.floor(rand() * 6); i++) await act(rand)
     if (rand() < 0.75) whole[d] = (await space.sync(d)).ok
-    if (whole[d]) expect(await problems(), `第 ${round + 1} 輪`).toEqual([])
+    // 伺服器剛還原、別台還沒補完:卡片先到、字還沒到也是正常的
+    if (whole[d] && !rewound) expect(await problems(), `第 ${round + 1} 輪`).toEqual([])
     if (rand() < 0.04) { wait(31 * DAY); space.purge() }
   }
   await space.settle()
@@ -105,6 +131,12 @@ async function run(seed: number, devices: number, skew: number): Promise<void> {
     expect(await problems(true)).toEqual([])
     expect(await reconcile(), '整張表再看一遍').toBe(0)
   }
+  // 全部一致之後伺服器還原到以前:裝置會補回去,和還原之前一樣
+  const logs = [...space.tables.review_logs.keys()].sort()
+  restore(rand() < 0.5)
+  await space.settle(2)
+  expect(await space.views(), '伺服器還原之後').toEqual(views)
+  expect([...space.tables.review_logs.keys()].sort(), '伺服器還原之後的複習紀錄').toEqual(logs)
 }
 
 describe('幾台裝置各自亂改,同步之後都一樣、資料都對得上', () => {
