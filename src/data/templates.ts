@@ -1,6 +1,7 @@
 // 內建範本牌組:讓新使用者不用自己準備單字表就能開始。
 // 欄位是 單字/讀音/意思/重音/例句/例句翻譯。重音先查好附在裡面(取自 kanjium,見「授權與資料來源」頁):
-// 匯入不必等查字典,離線也加得進來;整句的招呼語(おはようございます)不標。
+// 匯入不必等查字典,離線也加得進來;整句的招呼語(おはようございます)和五十音的單一假名不標。
+// 五十音那兩副的「意思」是羅馬字,「例句」是一個用到那個音的字 —— 還不會唸的人看句子沒有用。
 //
 // 範本一律是本 App 自己整理的單字與例句,不放教材或別人分享的牌組:那些的收錄與編排、翻譯都有著作權,
 // 打包進 App 散布出去就是重製(App 要上架,這是會被檢舉下架的那一種)。
@@ -21,17 +22,42 @@ export interface DeckTemplate {
   count: number
   /** 列表上的前幾個字,讓人一眼看出內容;與 csv 前三列同步(測試會驗) */
   preview: string
+  /** 反向卡考什麼;沒寫就是「看中文意思，想出日文單字」 */
+  reverseHint?: string
   loadCsv: () => Promise<string>
 }
 
-export interface TemplateGroup { title: string; decks: readonly DeckTemplate[] }
+export interface TemplateGroup {
+  title: string
+  /** 寫在這一組底下的說明 */
+  footer?: string
+  decks: readonly DeckTemplate[]
+}
 
 type RawModule = { default: string }
 const raw = (load: () => Promise<RawModule>) => () => load().then((m) => m.default)
 
 export const TEMPLATE_GROUPS: readonly TemplateGroup[] = [
   {
-    title: '從這裡開始',
+    title: '五十音',
+    footer: '還不會唸假名的話先背這兩副；已經會了就跳過。',
+    decks: [
+      {
+        id: 'hiragana', name: '平假名', count: 106,
+        description: 'あいうえお到拗音，每個音配一個用得到的字。日文的基礎，不會唸的人從這副開始。',
+        preview: 'あ、い、う…', reverseHint: '反向卡：看羅馬字，寫得出平假名。',
+        loadCsv: raw(() => import('./decks/hiragana.csv?raw')),
+      },
+      {
+        id: 'katakana', name: '片假名', count: 118,
+        description: '外來語、菜單、招牌都用這一套，連同ファ、ティ這些外來語才有的音。',
+        preview: 'ア、イ、ウ…', reverseHint: '反向卡：看羅馬字，寫得出片假名。',
+        loadCsv: raw(() => import('./decks/katakana.csv?raw')),
+      },
+    ],
+  },
+  {
+    title: '入門單字',
     decks: [
       {
         id: 'greetings', name: '招呼與常用句', count: 32,

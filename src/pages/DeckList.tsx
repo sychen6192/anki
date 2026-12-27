@@ -49,7 +49,7 @@ function Welcome({ onImport, onJoin, inBrowser }: { onImport: () => void; onJoin
     <section className="welcome card">
       <img className="welcome-icon" src="/apple-touch-icon-180x180.png" alt="" width={64} height={64} />
       <h2>歡迎使用字卡</h2>
-      <p>挑一份單字範本就能開始背，每天只會出一小批新字。</p>
+      <p>五十音、招呼語、旅行用語，挑一份範本就能開始背，每天只會出一小批新字。</p>
       {inBrowser && (
         // 瀏覽器和裝好的 App 各存各的:先在這裡背,之後裝到主畫面會發現 App 裡是空的
         <p className="welcome-install">

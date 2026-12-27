@@ -80,7 +80,7 @@ function TemplateDetail({ t, added, result, error, importing, busy, withReverse,
         </>
       ) : (
         <>
-          <ListSection footer="反向卡：看中文意思，想出日文單字。">
+          <ListSection footer={t.reverseHint ?? '反向卡：看中文意思，想出日文單字。'}>
             <label className="row">
               <span className="row-main"><span className="row-title">同時建立反向卡</span></span>
               <Switch label="同時建立反向卡" checked={withReverse} onChange={onWithReverse} disabled={busy} />
@@ -143,9 +143,9 @@ export function TemplatePicker({ decks, busy, runBusy }: {
 
   return (
     <>
-      <p className="import-intro">點一副看看有哪些字。每個字都有重音、例句和翻譯；每天只出 {NEW_PER_DAY} 張新卡，其他照複習排程出現。</p>
+      <p className="import-intro">點一副看看有哪些字。單字都有重音、例句和翻譯；每天只出 {NEW_PER_DAY} 張新卡，其他照複習排程出現。</p>
       {TEMPLATE_GROUPS.map((g) => (
-        <ListSection key={g.title} header={g.title}>
+        <ListSection key={g.title} header={g.title} footer={g.footer}>
           {g.decks.map((d) => (
             <button key={d.id} type="button" className="row template-row" aria-haspopup="dialog" onClick={() => setOpenId(d.id)}>
               <span className="row-main">

@@ -17,6 +17,56 @@ const loaded = await Promise.all(
 const KANA_ONLY = /^[\u3041-\u3096\u30a1-\u30fa\u30fc]+$/u
 // 中文裡的半形標點(數字、英文字母本身不管)
 const HALF_WIDTH = /[,;:?!()]/
+// 五十音那兩副:一張一個音,「意思」是羅馬字、「例句」是一個字;最後幾張單字卡(促音、長音)和別副一樣
+const isKanaDeck = (id: string) => id === 'hiragana' || id === 'katakana'
+const isKanaCard = (id: string, r: { accent: string }) => isKanaDeck(id) && r.accent === ''
+
+describe('五十音', () => {
+  // 一行一行照五十音圖排;拗音三個一組(きゃ きゅ きょ)
+  const ROWS: readonly (readonly [string, string])[] = [
+    ['あいうえお', 'a i u e o'], ['かきくけこ', 'ka ki ku ke ko'], ['さしすせそ', 'sa shi su se so'],
+    ['たちつてと', 'ta chi tsu te to'], ['なにぬねの', 'na ni nu ne no'], ['はひふへほ', 'ha hi fu he ho'],
+    ['まみむめも', 'ma mi mu me mo'], ['やゆよ', 'ya yu yo'], ['らりるれろ', 'ra ri ru re ro'], ['わをん', 'wa o n'],
+    ['がぎぐげご', 'ga gi gu ge go'], ['ざじずぜぞ', 'za ji zu ze zo'], ['だぢづでど', 'da ji zu de do'],
+    ['ばびぶべぼ', 'ba bi bu be bo'], ['ぱぴぷぺぽ', 'pa pi pu pe po'],
+  ]
+  const YOON: readonly (readonly [string, string])[] = [
+    ['き', 'ky'], ['し', 'sh'], ['ち', 'ch'], ['に', 'ny'], ['ひ', 'hy'], ['み', 'my'], ['り', 'ry'],
+    ['ぎ', 'gy'], ['じ', 'j'], ['び', 'by'], ['ぴ', 'py'],
+  ]
+  const CHART = [
+    ...ROWS.flatMap(([kana, romaji]) => romaji.split(' ').map((r, i) => [kana[i], r])),
+    ...YOON.flatMap(([k, r]) => [[`${k}ゃ`, `${r}a`], [`${k}ゅ`, `${r}u`], [`${k}ょ`, `${r}o`]]),
+  ]
+  const toKatakana = (s: string) => s.replace(/[\u3041-\u3096]/gu, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60))
+  // 羅馬字後面可以有「（…）」的說明
+  const cards = (id: string) => loaded.find(({ t }) => t.id === id)!.rows
+    .filter((r) => r.accent === '').map((r) => [r.expression, r.meaning.replace(/（.*$/u, '')])
+
+  it('平假名:清音、濁音、半濁音、拗音一個不少,照五十音圖的順序,羅馬字對得上', () => {
+    expect(CHART).toHaveLength(104)
+    expect(cards('hiragana')).toEqual(CHART)
+  })
+
+  it('片假名:同一套音、同樣的順序,後面接外來語才有的音', () => {
+    const all = cards('katakana')
+    expect(all.slice(0, 104)).toEqual(CHART.map(([k, r]) => [toKatakana(k), r]))
+    expect(all.slice(104).map(([k, r]) => `${k} ${r}`)).toEqual([
+      'ファ fa', 'フィ fi', 'フェ fe', 'フォ fo', 'ティ ti', 'ディ di',
+      'ウィ wi', 'ウェ we', 'ウォ wo', 'シェ she', 'ジェ je', 'チェ che',
+    ])
+  })
+
+  it('例字真的用到那個音,也不是同一個字用兩次', () => {
+    for (const id of ['hiragana', 'katakana']) {
+      const rows = loaded.find(({ t }) => t.id === id)!.rows.filter((r) => r.accent === '')
+      const words = rows.map((r) => exampleLines(r.example)[0].text)
+      // 整個音要在:「きや」不算「きゃ」,「きゃ」裡的「き」也不算「き」
+      rows.forEach((r, i) => expect(splitMorae(words[i]), `${r.expression}:${words[i]}`).toContain(r.expression))
+      expect(new Set(words).size).toBe(words.length)
+    }
+  })
+})
 
 describe('內建範本牌組', () => {
   it('id 與名稱(包括以前的名稱)都不重複', () => {
@@ -73,8 +123,9 @@ describe('內建範本牌組', () => {
         }
       })
 
-      it('重音畫得出來(不超過拍數);只有招呼語可以空著', () => {
+      it('重音畫得出來(不超過拍數);只有招呼語和五十音可以空著', () => {
         for (const r of rows) {
+          if (isKanaCard(t.id, r)) { expect(splitMorae(r.reading), `${r.expression} 沒有重音`).toHaveLength(1); continue }
           if (r.accent === '') { expect(t.id, `${r.expression} 沒有重音`).toBe('greetings'); continue }
           expect(isValidAccent(r.accent), `${r.expression} ${r.accent}`).toBe(true)
           for (const n of r.accent.split(',')) {
@@ -91,9 +142,10 @@ describe('內建範本牌組', () => {
         for (const r of rows) {
           const lines = exampleLines(r.example)
           expect(lines.map((l) => l.ja), r.example).toEqual([true, false])
+          expect(HALF_WIDTH.test(r.meaning + r.example), `${r.meaning} ${r.example}`).toBe(false)
+          if (isKanaCard(t.id, r)) { expect(lines[0].text, `${r.expression} 的例字`).toMatch(KANA_ONLY); continue }
           expect(lines[0].text, r.example).toMatch(/[。」]$/u)
           expect(lines[1].text, r.example).toMatch(/[。？」]$/u)
-          expect(HALF_WIDTH.test(r.meaning + r.example), `${r.meaning} ${r.example}`).toBe(false)
         }
       })
 
