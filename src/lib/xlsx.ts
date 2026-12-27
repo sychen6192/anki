@@ -1,4 +1,4 @@
-import { autoMapHeaders, skipTitles } from './csv'
+import { autoMapHeaders, skipTitles, unescapeOwnExport } from './csv'
 import { readZipEntry, zipEntries } from './zipEntry'
 
 /**
@@ -97,6 +97,13 @@ function builtinFormat(id: number): string {
   return (id >= 18 && id <= 21) || id === 32 || id === 33 || (id >= 45 && id <= 47) ? 'h:m' : ''
 }
 
+/**
+ * 格式裡決定樣子的那幾個字母。引號、中括號裡和反斜線後面的是照印的字,不算;沒有收尾的一路算到最後 ——
+ * 不然亂寫的檔案(十萬個左中括號)每一個都要重找到底,會卡住好幾秒
+ */
+const formatLetters = (format: string): string =>
+  format.replace(/"[^"]*(?:"|$)|\\.|\[[^\]]*(?:\]|$)/g, '').split(';')[0].toLowerCase()
+
 /** 每一種儲存格樣式的數字格式 */
 function readFormats(xml: string): string[] {
   const custom = new Map<string, string>()
@@ -105,7 +112,7 @@ function readFormats(xml: string): string[] {
   walk(xml, (tag, attrs) => {
     if (tag === 'cellXfs') inCells = attrs !== null
     else if (attrs === null) return
-    else if (tag === 'numFmt') custom.set(formatIdOf(attrs), formatCodeOf(attrs))
+    else if (tag === 'numFmt') custom.set(formatIdOf(attrs), formatLetters(formatCodeOf(attrs)))
     else if (tag === 'xf' && inCells) out.push(custom.get(formatIdOf(attrs)) ?? builtinFormat(Number(formatIdOf(attrs))))
   })
   return out
@@ -115,11 +122,9 @@ function readFormats(xml: string): string[] {
  * 數字格照看得到的樣子。日期在檔案裡只是「從 1900 年算起第幾天」:「3月4日」打進 Excel 就會變成日期,
  * 直接拿的話會變成 46085
  */
-function numberText(value: string, format: string, date1904: boolean): string {
+function numberText(value: string, code: string, date1904: boolean): string {
   const n = Number(value)
   if (value.trim() === '' || !Number.isFinite(n)) return value
-  // 引號、中括號裡和反斜線後面的是照印的字,不是格式
-  const code = format.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, '').split(';')[0].toLowerCase()
   if (!/[ymdhs]/.test(code)) return String(n)
   const at = new Date(Math.round((n + (date1904 ? 1462 : 0) - 25_569) * 86_400) * 1000)
   if (Number.isNaN(at.getTime())) return String(n)
@@ -223,7 +228,7 @@ async function readXlsx(file: Blob): Promise<Sheet[] | null> {
   const out: Sheet[] = []
   for (const { name, id } of sheets) {
     const rows = readRows(await read(relations.find((r) => r.id === id)?.path ?? ''), strings, formats, date1904)
-    if (rows.length > 0) out.push({ name, rows })
+    if (rows.length > 0) out.push({ name, rows: unescapeOwnExport(rows) })
   }
   return out
 }

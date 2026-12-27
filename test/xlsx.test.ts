@@ -129,6 +129,14 @@ describe('讀 Excel 檔', () => {
     expect(await got(pack(odd))).toEqual(names)
   })
 
+  it('自己匯出的 CSV 用 Excel 另存成 .xlsx:匯出時怕被當成公式加的「\'」拿掉;別人的檔案不動', async () => {
+    const sheet = (head: string[], cells: string[]) => ({ rows: [head, cells].map((r) => `<row>${r.map((c, i) => text(`${'ABCDE'[i]}1`, c).replace(/ r="[^"]*"/, '')).join('')}</row>`).join('') })
+    const cells = ["'-さん", "'''=", "'ing", '', "'@home"]
+    const rows = async (head: string[]) => (await read({ sheets: [sheet(head, cells)] }))[0].rows[1]
+    expect(await rows(['單字', '讀音', '意思', '重音', '例句'])).toEqual(['-さん', "''=", "'ing", '', '@home'])
+    expect(await rows(['單字', '讀音', '意思', '重音', '備註'])).toEqual(cells)
+  })
+
   it('讀不了的說清楚怎麼辦;文字檔交給 CSV 那一邊', async () => {
     for (const s of ['単語,たんご,單字', '', 'PK', '\uFEFF単語\t單字']) expect(await readExcel(new Blob([s]))).toBeNull()
     const ole = new Uint8Array(2048)
@@ -166,6 +174,13 @@ describe('讀 Excel 檔', () => {
       const from = performance.now()
       await read({ sheets: [{ rows }] }).catch(() => null)
       expect(performance.now() - from, rows.slice(0, 30)).toBeLessThan(3_000)
+    }
+    // 格式也一樣,而且每一格都要看一次格式
+    const cells = '<row><c s="1"><v>46085</v></c></row>'.repeat(20_000)
+    for (const code of ['['.repeat(many), `${'\\'.repeat(many)}y`, `yyyy${'&quot;'.repeat(many + 1)}m`]) {
+      const from = performance.now()
+      await read({ styles: `<numFmts><numFmt numFmtId="176" formatCode="${code}"/></numFmts><cellXfs><xf/><xf numFmtId="176"/></cellXfs>`, sheets: [{ rows: cells }] })
+      expect(performance.now() - from, code.slice(0, 30)).toBeLessThan(3_000)
     }
     // 右邊、下面都用到底的表:不去補成幾億格
     const far = Array.from({ length: 5_000 }, (_, i) => `<row><c r="${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + (Math.floor(i / 26) % 26))}${i + 1}"><v>1</v></c><c><v>${i}</v></c></row>`).join('')

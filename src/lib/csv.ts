@@ -74,10 +74,16 @@ export function parseCsv(text: string): string[][] {
   const trimmed = dropBlankTail(text.replace(/^(?:[^\S\r\n]*\r?\n)+/, ''))
     .replace(/^ +(?=")/, '')
     .replace(/" +$/, '"')
-  const { data } = Papa.parse<string[]>(trimmed, { skipEmptyLines: 'greedy' })
-  // 別人的檔案不動:開頭的「'」可能是引號('-ing' 形)
-  const own = data.length > 0 && data[0].length === EXPORT_HEADERS.length && data[0].every((h, i) => h === EXPORT_HEADERS[i])
-  return own ? data.map((r) => r.map(unescapeCell)) : data
+  return unescapeOwnExport(Papa.parse<string[]>(trimmed, { skipEmptyLines: 'greedy' }).data)
+}
+
+/**
+ * 自己匯出的檔案(表頭一模一樣)拿掉匯出時加的「'」;用試算表另存成 .xlsx 的也算(xlsx.ts)。
+ * 別人的檔案不動:開頭的「'」可能是引號('-ing' 形)
+ */
+export function unescapeOwnExport(rows: string[][]): string[][] {
+  const own = rows.length > 0 && rows[0].length === EXPORT_HEADERS.length && rows[0].every((h, i) => h === EXPORT_HEADERS[i])
+  return own ? rows.map((r) => r.map(unescapeCell)) : rows
 }
 
 export function autoMapHeaders(headers: string[]): CsvMapping | null {
