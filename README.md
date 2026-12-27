@@ -345,6 +345,9 @@ optimizer 用多執行緒 wasm,需要 SharedArrayBuffer,所以 `public/_headers`
 `Cross-Origin-Opener-Policy: same-origin` 與 `Cross-Origin-Embedder-Policy: require-corp`。
 這個 app 沒有任何跨來源資源,所以沒有副作用;日後若要載入外部字型或圖片,那些資源得帶 CORP/CORS 標頭。
 wasm 約 340KB,不進 precache,第一次最佳化時才下載,之後離線也能跑。
+有些瀏覽器跑不動:沒有 SharedArrayBuffer、worker 裡不能再開 worker(iOS 15.4)、開得了但載不到腳本(iOS 15.5–16.3,不會報錯,
+所以 20 秒沒起來就算跑不動)、不認得 module worker(Firefox 113 以前)。這時畫面會請使用者到電腦的 Chrome 或 Edge 用同一組金鑰
+跑一次 —— 參數跟著同步,手機就用得到。
 
 ## 文字大小
 

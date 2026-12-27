@@ -1,6 +1,8 @@
 import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
+  // fsrs-browser 的 package.json 只有 module 欄位,vitest 不看它,要直接指到檔案
+  resolve: { alias: [{ find: /^fsrs-browser$/, replacement: 'fsrs-browser/fsrs_browser.js' }] },
   test: {
     include: ['test/**/*.test.ts'],
     environment: 'node',

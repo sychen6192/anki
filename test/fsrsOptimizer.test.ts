@@ -1,7 +1,8 @@
-import { describe, it, expect } from 'vitest'
-import { buildTrainingSet, lastFirstLearnIndex } from '../src/lib/fsrsOptimizer'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { buildTrainingSet, lastFirstLearnIndex, optimizeParameters } from '../src/lib/fsrsOptimizer'
 import { State } from '../src/lib/fsrs'
 import type { ReviewLogRecord } from '../shared/types'
+import type { OptimizeMessage } from '../src/lib/fsrsOptimizer.worker'
 
 // 本地時間 2026-07-01 12:00 當「第 0 天」中午
 const D0 = new Date(2026, 6, 1, 12).getTime()
@@ -91,5 +92,56 @@ describe('buildTrainingSet', () => {
     ])
     expect(set.cards).toBe(1)
     expect(Array.from(set.ratings)).toEqual([4, 1])
+  })
+})
+
+describe('optimizeParameters:瀏覽器跑不動的時候', () => {
+  const set = () => buildTrainingSet([log('a', State.New, 3, D0), log('a', State.Review, 3, D0 + 3 * DAY)])
+  const elsewhere = /電腦的 Chrome 或 Edge/
+  /** 假的 worker:收到工作之後照 act 做 */
+  const fakeWorker = (act: (w: Pick<Worker, 'onmessage' | 'onerror'>) => void) => {
+    const terminate = vi.fn()
+    vi.stubGlobal('crossOriginIsolated', true)
+    vi.stubGlobal('Worker', class {
+      onmessage = null
+      onerror = null
+      terminate = terminate
+      postMessage() { queueMicrotask(() => act(this)) }
+    })
+    return terminate
+  }
+  const says = (data: OptimizeMessage) => ({ data }) as MessageEvent
+  const breaks = (message?: string) => ({ message }) as ErrorEvent
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('沒有 SharedArrayBuffer:不開 worker,直接說去哪裡跑', async () => {
+    const opened = vi.fn()
+    vi.stubGlobal('crossOriginIsolated', true)
+    vi.stubGlobal('SharedArrayBuffer', undefined)
+    vi.stubGlobal('Worker', class { constructor() { opened() } })
+    await expect(optimizeParameters(set())).rejects.toThrow(elsewhere)
+    expect(opened).not.toHaveBeenCalled()
+  })
+
+  it('worker 說跑不動、或看不懂這支程式:說同一句話,而且把 worker 關掉', async () => {
+    const said = fakeWorker((w) => w.onmessage?.call(w as Worker, says({ type: 'unsupported' })))
+    await expect(optimizeParameters(set())).rejects.toThrow(elsewhere)
+    expect(said).toHaveBeenCalledOnce()
+    const broke = fakeWorker((w) => w.onerror?.call(w as Worker, breaks('SyntaxError: import declarations may only appear at top level of a module')))
+    await expect(optimizeParameters(set())).rejects.toThrow(elsewhere)
+    expect(broke).toHaveBeenCalledOnce()
+  })
+
+  it('程式沒下載到:請他連上網路,不說是瀏覽器的問題', async () => {
+    fakeWorker((w) => w.onerror?.call(w as Worker, breaks()))
+    await expect(optimizeParameters(set())).rejects.toThrow(/連上網路再試一次/)
+  })
+
+  it('跑到一半才出錯:照原本的訊息說', async () => {
+    fakeWorker((w) => {
+      w.onmessage?.call(w as Worker, says({ type: 'progress', buffer: new ArrayBuffer(8), pointer: 0 }))
+      w.onerror?.call(w as Worker, breaks('unreachable'))
+    })
+    await expect(optimizeParameters(set())).rejects.toThrow('unreachable')
   })
 })
