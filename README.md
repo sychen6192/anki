@@ -628,8 +628,9 @@ iPhone、iPad 的 iOS 15.4 以上;Chrome、Edge 92 以上;Firefox 98 以上;Mac 
 - 樣式用到比較新的寫法時(`color-mix`、`:has`)要想一下舊的瀏覽器會怎樣:少一層淡底沒關係,字疊在一起就要補
   (`src/styles/components.css` 最後一段)。值裡有 `var()` 的,在前面多寫一行備用值沒有用,要用 `@supports`。
   長度單位(`dvh`、`cqi`)不認得時整條無效、字會縮得很小,所以只能寫在有備案的地方,`test/cssFallback.test.ts` 會檢查
-- 自動測試只跑最新的 Chromium。舊的要自己看:範圍裡最舊的 Chrome 92、和 iOS 15.4 同一版核心的 WebKitGTK 2.36,
-  上面每個主要功能都走過一遍(2026 年 12 月)
+- 自動測試只跑最新的 Chromium。其他的要自己看:範圍裡最舊的 Chrome 92、Firefox 98、和 iOS 15.4 同一版核心的 WebKitGTK 2.36,
+  還有目前的 Firefox 162 和 WebKitGTK 2.52(Safari 的核心),上面每個主要功能都走過一遍(2026 年 12 月)。
+  Firefox 新舊版都能從 [conda-forge](https://anaconda.org/conda-forge/firefox) 下載,用 geckodriver 操作
 
 ### 打不開的時候
 
