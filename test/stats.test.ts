@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, it, expect } from 'vitest'
-import { DAY, dayStart, lastNDays, niceTicks, prevDayStart, streakDays, trueRetention } from '../src/lib/stats'
+import { dailyAverage, DAY, dayStart, lastNDays, niceTicks, prevDayStart, streakDays, trueRetention } from '../src/lib/stats'
 import { State } from '../src/lib/fsrs'
 import { startOfToday } from '../src/lib/queue'
 
@@ -44,6 +44,25 @@ describe('lastNDays', () => {
     expect(r.map((d) => d.count)).toEqual([1, 0, 2])
     expect(r[2].start).toBe(T)
     expect(r[0].start).toBe(T - 2 * DAY)
+  })
+})
+
+describe('dailyAverage(過去 30 天平均每天幾次)', () => {
+  const days = (...last: number[]) => [...new Array<number>(119 - last.length).fill(0), ...last]
+  it('第一天就用:今天背幾次就是幾次,不攤給還沒用過的日子', () => {
+    expect(dailyAverage(days(7), 30, 7)).toBe(7)
+    expect(dailyAverage(days(10, 0, 20), 30, 30)).toBe(10)
+  })
+  it('用超過 30 天:照 30 天平均,中間沒背的日子也算', () => {
+    expect(dailyAverage(days(...new Array<number>(40).fill(6)), 30, 240)).toBe(6)
+    expect(dailyAverage(days(90, ...new Array<number>(29).fill(0), 60), 30, 150)).toBe(2)
+  })
+  it('很久以前就在用、停了半年才回來:還是照 30 天算', () => {
+    expect(dailyAverage(days(60), 30, 5060)).toBe(2)
+  })
+  it('都沒有複習是 0', () => {
+    expect(dailyAverage(days(), 30, 0)).toBe(0)
+    expect(dailyAverage(days(), 30, 500)).toBe(0)
   })
 })
 

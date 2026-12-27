@@ -4,6 +4,7 @@ import { db } from '../db/db'
 import { sortDecks } from '../lib/deckOrder'
 import { cardOverview, LEECH_LAPSES, leeches, reviewLogsOf, reviewStats, reviewStatsOf, type Leech } from '../db/queries'
 import { startOfToday } from '../lib/queue'
+import { dailyAverage } from '../lib/stats'
 import { useNow } from '../lib/useNow'
 import { readLocal, writeLocal } from '../lib/localStore'
 import { getFsrsSettings } from '../lib/fsrsSettings'
@@ -202,6 +203,7 @@ export default function StatsPage() {
   const heatTotal = heatDays.reduce((a, d) => a + d.count, 0)
   const heatActive = heatDays.filter((d) => d.count > 0).length
   const pastTotal = pastCounts.reduce((a, b) => a + b, 0)
+  const pastAverage = dailyAverage(reviews.days.map((d) => d.count), BAR_DAYS, reviews.total)
   const pastMax = Math.max(...pastCounts)
   const pastMaxDay = past[pastCounts.indexOf(pastMax)]?.day
   const week = forecastCounts.slice(0, 7).reduce((a, b) => a + b, 0)
@@ -301,7 +303,7 @@ export default function StatsPage() {
           <p className="stat-empty">還沒有複習紀錄。完成第一次複習之後就會出現。</p>
         ) : (
           <>
-          <p className="chart-summary">共 {pastTotal} 次，平均每天 {Math.round(pastTotal / BAR_DAYS)} 次
+          <p className="chart-summary">共 {pastTotal} 次，平均每天{pastAverage > 0 && pastAverage < 0.5 ? '不到 1' : ` ${Math.round(pastAverage)}`} 次
             {pastMax > 0 && pastMaxDay !== undefined && `，最多是${inSentence(pastMaxDay)}的 ${pastMax} 次`}</p>
           <DayBars data={past} color={C_REVIEWS} unit="次" label="過去 30 天每天的複習次數" today="end" />
           </>

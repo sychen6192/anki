@@ -63,6 +63,16 @@ export function lastNDays(
   return out
 }
 
+/**
+ * 最近 span 天平均一天幾次。counts 是每天的次數(由舊到新,比 span 長),total 是從以前到現在的總次數。
+ * 剛開始用的人從第一次複習那天算起:第一天背了 7 次就是 7 次,不攤給之前還沒用過的 29 天變成「平均每天 0 次」。
+ */
+export function dailyAverage(counts: readonly number[], span: number, total: number): number {
+  const sum = (list: readonly number[]) => list.reduce((a, b) => a + b, 0)
+  const first = total > sum(counts) ? 0 : counts.findIndex((n) => n > 0)
+  return sum(counts.slice(-span)) / Math.min(span, counts.length - Math.max(first, 0))
+}
+
 export interface Retention { passed: number; total: number }
 
 /**
