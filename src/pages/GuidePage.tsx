@@ -2,6 +2,11 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { PageHeader } from '../components/PageHeader'
 import { MoreIcon, PlayIcon, PlusIcon, UndoIcon } from '../components/icons'
+import { SpeakerIcon } from '../components/SpeakerIcon'
+import { LEECH_LAPSES } from '../db/queries'
+import { useInstall } from '../lib/install'
+import { isStandaloneApp } from '../lib/share'
+import { TRASH_DAYS } from '../../shared/limits'
 import './guide.css'
 
 /** 說明頁。一句能講完的不寫兩句,寫不出具體內容的句子直接刪。 */
@@ -21,6 +26,8 @@ export default function GuidePage() {
           <li>先想答案 → 點卡片或「顯示答案」翻面 → 照記得的程度評分</li>
         </ol>
       </section>
+
+      <InstallCard />
 
       <section className="guide-card card">
         <h2>評分怎麼按</h2>
@@ -46,6 +53,16 @@ export default function GuidePage() {
         <p className="hint">牌組頁按右上的 <InlineIcon label="更多動作"><MoreIcon size={14} /></InlineIcon> →「選取多個字」，可以一次處理很多字，也能恢復。</p>
       </section>
 
+      <section className="guide-card card">
+        <h2>一直忘的字</h2>
+        <p>
+          忘過 {LEECH_LAPSES} 次以上的字會列在<Link to="/stats" className="inline-link">統計頁</Link>的「常忘的字」。點進去補一句例句，或把意思改成自己好記的說法，通常比多背幾次有用。
+        </p>
+        <p className="hint">
+          例句是日文一行、翻譯寫在下一行，複習翻面後出現在意思下面，按旁邊的 <InlineIcon label="播放例句"><SpeakerIcon size={14} /></InlineIcon> 會唸出來。範本裡的字都有例句。
+        </p>
+      </section>
+
       <section className="guide-card card kbd-only">
         <h2>鍵盤快捷鍵</h2>
         <table className="kbd-table">
@@ -63,10 +80,32 @@ export default function GuidePage() {
       <section className="guide-card card">
         <h2>同步與備份</h2>
         <p>設一組同步金鑰，手機和電腦的進度就會同步；沒設就只存在這台裝置。</p>
-        <p className="hint">金鑰在「設定」→「同步金鑰」，不想留在雲端也可以在那裡刪除雲端資料。也可以在設定頁下載完整備份。</p>
+        <p className="hint">金鑰在「設定」→「同步金鑰」，不想留在雲端也可以在那裡刪除雲端資料。設定頁也可以下載完整備份，或在 {TRASH_DAYS} 天內復原刪掉的牌組。</p>
         <Link to="/settings" className="btn secondary guide-btn">前往設定</Link>
       </section>
     </>
+  )
+}
+
+/** 裝到主畫面的方法。已經是裝好的 App 就不必看;瀏覽器能直接安裝時只放一顆按鈕 */
+function InstallCard() {
+  const install = useInstall()
+  if (isStandaloneApp()) return null
+  return (
+    <section className="guide-card card">
+      <h2>加到主畫面</h2>
+      <p>從主畫面打開就像一般的 App：沒有網址列、離線也能背，資料也比較不會被瀏覽器清掉。</p>
+      {install !== null ? (
+        <button className="btn secondary guide-btn" onClick={() => void install()}>安裝到這台裝置</button>
+      ) : (
+        <ul className="guide-list">
+          <li><b>iPhone、iPad</b>：Safari 的「分享」→「加入主畫面」（沒看到「分享」就先點「⋯」）</li>
+          <li><b>Android</b>：Chrome 右上的「⋮」→「加到主畫面」</li>
+          <li><b>電腦</b>：Chrome、Edge 按網址列右邊的安裝圖示；Mac 的 Safari 用「檔案」→「加入 Dock」</li>
+        </ul>
+      )}
+      <p className="hint">iPhone 和 Mac 的 Safari：瀏覽器和裝好的 App 資料分開存。已經在瀏覽器裡背過的，先開啟同步，再到 App 裡輸入同一組金鑰。</p>
+    </section>
   )
 }
 

@@ -3,6 +3,7 @@ import type { CardRecord, ConflictTable, NoteRecord } from '../../shared/types'
 import { SYNC_KEY_ALPHABET } from '../../shared/syncKey'
 import { derivedId } from '../../shared/derivedId'
 import { db, type Local } from '../db/db'
+import { stampAfter } from '../db/stamp'
 
 /**
  * 產生一組好唸好抄的隨機金鑰(xxxx-xxxx-xxxx)。
@@ -269,18 +270,22 @@ async function mergeTwin(mine: Local<NoteRecord>, twin: Local<NoteRecord>, t: nu
       ?? theirs.find((c) => c.direction === lc.direction)
     if (tc === undefined || tc.deleted) {
       if (lc.reps === 0 && lc.suspended === 0) continue // 沒背過也沒標過:不必帶
-      if (tc === undefined) await db.cards.update(lc.id, { note_id: twin.id, deck_id: twin.deck_id, updated_at: t, dirty: 1 })
-      else await db.cards.update(tc.id, { ...scheduleOf(lc), suspended: lc.suspended, deleted: 0, updated_at: t, dirty: 1 })
+      if (tc === undefined) {
+        await db.cards.update(lc.id, { note_id: twin.id, deck_id: twin.deck_id, updated_at: stampAfter([lc], t), dirty: 1 })
+      } else {
+        await db.cards.update(tc.id, { ...scheduleOf(lc), suspended: lc.suspended, deleted: 0, updated_at: stampAfter([tc], t), dirty: 1 })
+      }
       if (lc.direction === 'reverse') reverseOn = true
       continue
     }
     const patch: Partial<CardRecord> = aheadOf(lc, tc) ? scheduleOf(lc) : {}
     if (lc.suspended > tc.suspended) patch.suspended = lc.suspended
-    if (Object.keys(patch).length > 0) await db.cards.update(tc.id, { ...patch, updated_at: t, dirty: 1 })
+    if (Object.keys(patch).length > 0) await db.cards.update(tc.id, { ...patch, updated_at: stampAfter([tc], t), dirty: 1 })
   }
-  if (reverseOn && !twin.reversed) await db.notes.update(twin.id, { reversed: 1, updated_at: t, dirty: 1 })
-  await db.notes.update(mine.id, { deleted: 1, updated_at: t, dirty: 1 })
-  await db.cards.where('note_id').equals(mine.id).modify({ deleted: 1, updated_at: t, dirty: 1 })
+  if (reverseOn && !twin.reversed) await db.notes.update(twin.id, { reversed: 1, updated_at: stampAfter([twin], t), dirty: 1 })
+  await db.notes.update(mine.id, { deleted: 1, updated_at: stampAfter([mine], t), dirty: 1 })
+  await db.cards.where('note_id').equals(mine.id)
+    .modify((c) => { c.deleted = 1; c.updated_at = stampAfter([c], t); c.dirty = 1 })
 }
 
 /**
@@ -325,11 +330,14 @@ export async function foldIntoSameNameDecks(localDeckIds: Set<string>): Promise<
         if (twin !== undefined) {
           await mergeTwin(n, twin, t)
         } else {
-          await db.notes.update(n.id, { deck_id: target, updated_at: t, dirty: 1 })
-          await db.cards.where('note_id').equals(n.id).modify({ deck_id: target, updated_at: t, dirty: 1 })
+          await db.notes.update(n.id, { deck_id: target, updated_at: stampAfter([n], t), dirty: 1 })
+          await db.cards.where('note_id').equals(n.id)
+            .modify((c) => { c.deck_id = target; c.updated_at = stampAfter([c], t); c.dirty = 1 })
         }
       }
-      await db.decks.update(local.id, { deleted: 1, updated_at: t, dirty: 1 })
+      // 比裡面併掉的字都晚:字還在同名的那副,「最近刪除的牌組」不該列出這一副(見 repo.ts 的 notesDeletedWith)
+      const merged = await db.notes.where('deck_id').equals(local.id).toArray()
+      await db.decks.update(local.id, { deleted: 1, updated_at: stampAfter([local, ...merged], t), dirty: 1 })
       folded++
     }
   })

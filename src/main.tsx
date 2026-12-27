@@ -4,10 +4,12 @@ import ReactDOM from 'react-dom/client'
 // 放在後面的話,頁面 CSS 跟 .row、.card、.btn 同權重時反而被元件蓋掉(dev 與打包後都一樣)
 import './styles.css'
 import App from './App'
+import { captureInstallPrompt } from './lib/install'
 import { setupServiceWorkerInBrowser } from './lib/sw'
 import { initTheme } from './lib/theme'
 
 initTheme()
+captureInstallPrompt()
 // dev server 不產 sw.js,註冊只會在 console 印 MIME type 錯誤 —— 只在正式版註冊
 if (!import.meta.env.DEV) setupServiceWorkerInBrowser()
 

@@ -17,14 +17,15 @@ export function mailto(to: string, subject: string, body: string): string {
 
 /** 附在回報信裡的環境資訊。使用者寄出前看得到、可以刪;不放同步金鑰和任何單字內容 */
 export async function diagnostics(ua: string = navigator.userAgent): Promise<string> {
-  const [{ decks, words }, logs, space, last, error] = await Promise.all([
+  const [{ decks, words }, logs, space, last, error, kept] = await Promise.all([
     countLocalContents(), db.review_logs.count(), getSyncSpace(), db.meta.get('last_sync_at'), db.meta.get('sync_error'),
+    navigator.storage?.persisted?.().catch(() => false),
   ])
   const lines = [
     `版本：${APP_VERSION || '開發版'}`,
     `開啟方式：${isStandaloneApp() ? '主畫面的 App' : '瀏覽器'}`,
     `瀏覽器：${ua}`,
-    `資料：${decks} 副牌組、${words} 個字、${logs} 次複習`,
+    `資料：${decks} 副牌組、${words} 個字、${logs} 次複習（${kept === true ? '瀏覽器不會自動清掉' : '瀏覽器空間不足時可能清掉'}）`,
     `同步：${space === '' ? '沒有開啟' : `已開啟，上次成功 ${last === undefined ? '（還沒有）' : new Date(Number(last.value)).toISOString()}`}`,
   ]
   if (error !== undefined) lines.push(`同步錯誤：${String(error.value)}`)

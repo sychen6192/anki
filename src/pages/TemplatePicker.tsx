@@ -134,7 +134,7 @@ export function TemplatePicker({ decks, busy, runBusy }: {
         setResults((m) => ({ ...m, [t.id]: result }))
         announce(summaryText(result.summary))
       } catch (e) {
-        setErrors((m) => ({ ...m, [t.id]: e instanceof Error ? e.message : String(e) }))
+        setErrors((m) => ({ ...m, [t.id]: errorText(e) }))
       } finally {
         setImporting(null)
       }

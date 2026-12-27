@@ -12,6 +12,8 @@
     "binding": "ASSETS",
     "run_worker_first": ["/import", "/api/*"]
   },
+  // 每天台灣時間 02:41 清理過期的分享與刪掉很久的內容(worker/cleanup.ts)
+  "triggers": { "crons": ["41 18 * * *"] },
   "d1_databases": [
     // database_id 在 Task 14 執行 `wrangler d1 create` 後填入;local dev/test 不需要真 id
     { "binding": "DB", "database_name": "anki-pwa", "database_id": "466916b1-0856-49a5-8894-20dd3b5a8588" }

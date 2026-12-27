@@ -2,14 +2,15 @@ import { useState, type CSSProperties } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
 import { sortDecks } from '../lib/deckOrder'
-import { cardOverview, reviewLogsOf, reviewStats, reviewStatsOf } from '../db/queries'
+import { cardOverview, LEECH_LAPSES, leeches, reviewLogsOf, reviewStats, reviewStatsOf, type Leech } from '../db/queries'
 import { startOfToday } from '../lib/queue'
 import { useNow } from '../lib/useNow'
+import { readLocal, writeLocal } from '../lib/localStore'
 import { getFsrsSettings } from '../lib/fsrsSettings'
 import { MIN_REVIEWS_TO_OPTIMIZE } from '../lib/fsrsOptimizer'
 import { Loading } from '../components/Loading'
 import { DayBars, Donut } from '../components/Charts'
-import { ChartIcon } from '../components/icons'
+import { ChartIcon, ChevronRightIcon } from '../components/icons'
 import { PageHeader } from '../components/PageHeader'
 import { Link } from 'react-router-dom'
 import './stats.css'
@@ -33,22 +34,12 @@ function showLatestWeek(el: HTMLDivElement | null) {
   if (el) el.scrollLeft = el.scrollWidth
 }
 
-// 上次看的牌組:只存在這台裝置,隱私模式讀寫會丟錯就當作沒有
+// 上次看的牌組:只存在這台裝置
 const DECK_FILTER_KEY = 'stats-deck'
-function readDeckFilter(): string {
-  try {
-    return localStorage.getItem(DECK_FILTER_KEY) ?? 'all'
-  } catch {
-    return 'all'
-  }
-}
-function writeDeckFilter(id: string): void {
-  try {
-    localStorage.setItem(DECK_FILTER_KEY, id)
-  } catch {
-    // 存不起來就只在這次有效
-  }
-}
+
+/** 常忘的字最多列幾個、一開始先列幾個 */
+const HARD_WORDS = 20
+const HARD_WORDS_FIRST = 5
 
 /** 長條圖:過去與未來各畫幾天 */
 const BAR_DAYS = 30
@@ -72,10 +63,44 @@ function addDays(start: number, n: number): number {
 /** 句子裡的日期:數字前後空一格,「今天」不用 */
 const inSentence = (day: string) => (day === TODAY ? day : ` ${day} `)
 
+/**
+ * 常忘的字。只列出來沒有用,要說接下來做什麼:硬背通常背不起來,換個記法才有效 —— 點進去就是那個字的編輯畫面。
+ * 沒有常忘的字就不佔位置
+ */
+function HardWords({ words }: { words: Leech[] }) {
+  const [all, setAll] = useState(false)
+  if (words.length === 0) return null
+  const rest = words.length - HARD_WORDS_FIRST
+  return (
+    <section className="stat-card card">
+      <div className="stat-card-head"><h2>常忘的字</h2><span className="stat-card-note">忘過 {LEECH_LAPSES} 次以上</span></div>
+      <p className="chart-summary">一直忘的字，換個記法比多背幾次有用：點開來補一句例句，或把意思改成自己好記的說法。</p>
+      <ul className="hard-words">
+        {(all ? words : words.slice(0, HARD_WORDS_FIRST)).map(({ note, lapses }) => (
+          <li key={note.id}>
+            <Link className="row" to={`/deck/${note.deck_id}?note=${note.id}`}>
+              <span className="row-main">
+                <span className="hard-word">
+                  <span lang="ja">{note.expression}</span>
+                  {note.reading !== '' && note.reading !== note.expression && <small lang="ja">{note.reading}</small>}
+                </span>
+                <span className="row-subtitle">{note.meaning}</span>
+              </span>
+              <span className="row-value">忘了 {lapses} 次</span>
+              <span className="row-chevron"><ChevronRightIcon /></span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+      {!all && rest > 0 && <button type="button" className="btn plain hard-more" onClick={() => setAll(true)}>再看 {rest} 個</button>}
+    </section>
+  )
+}
+
 export default function StatsPage() {
   const decks = useLiveQuery(async () => sortDecks(await db.decks.filter((d) => !d.deleted).toArray()), [])
   const fsrsSettings = useLiveQuery(() => getFsrsSettings(), [])
-  const [deckFilter, setDeckFilter] = useState(readDeckFilter)
+  const [deckFilter, setDeckFilter] = useState(() => readLocal(DECK_FILTER_KEY) ?? 'all')
   const now = useNow()
   const today = startOfToday(now)
   // 記住的牌組已經刪了(可能是別台刪的),或只剩一副、篩選選單不出現時,一律看全部:
@@ -84,17 +109,19 @@ export default function StatsPage() {
   // 數字帶著是哪副牌組的:換篩選的那一下,新的還沒算好,先留著舊的(版面不會閃一下空白)
   const stats = useLiveQuery(async () => {
     if (decks === undefined) return undefined
-    const [reviews, cards, everReviewed] = await Promise.all([
+    const deckIds = activeDeck === 'all' ? decks.map((d) => d.id) : [activeDeck]
+    const [reviews, cards, everReviewed, hard] = await Promise.all([
       activeDeck === 'all'
         ? reviewStats(today, HEAT_WEEKS * 7)
         : reviewLogsOf(activeDeck).then((logs) => reviewStatsOf(logs, today, HEAT_WEEKS * 7)),
-      cardOverview(activeDeck === 'all' ? decks.map((d) => d.id) : [activeDeck], today, BAR_DAYS),
+      cardOverview(deckIds, today, BAR_DAYS),
       db.review_logs.count(),
+      leeches(deckIds, HARD_WORDS),
     ])
-    return { reviews, cards, everReviewed }
+    return { reviews, cards, everReviewed, hard }
   }, [decks, activeDeck, today])
   if (!decks || !fsrsSettings || !stats) return <Loading />
-  const { reviews, cards, everReviewed } = stats
+  const { reviews, cards, everReviewed, hard } = stats
 
   // 已會 / 先不學的卡不在排程裡:狀態分布與到期預測都不算,另外報數量
   const parked = { known: cards.known, paused: cards.paused }
@@ -183,7 +210,7 @@ export default function StatsPage() {
       {decks.length > 1 && (
         <div className="stats-filter">
           <select aria-label="篩選牌組" value={activeDeck}
-            onChange={(e) => { setDeckFilter(e.target.value); writeDeckFilter(e.target.value) }}>
+            onChange={(e) => { setDeckFilter(e.target.value); writeLocal(DECK_FILTER_KEY, e.target.value) }}>
             <option value="all">全部牌組</option>
             {decks.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
           </select>
@@ -230,6 +257,8 @@ export default function StatsPage() {
           </>
         )}
       </section>
+
+      <HardWords key={activeDeck} words={hard} />
 
       <section className="stat-card card heat-card">
         <div className="stat-card-head"><h2>每天複習量</h2><span className="stat-card-note">最近 {HEAT_WEEKS} 週</span></div>

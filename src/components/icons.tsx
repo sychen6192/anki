@@ -114,6 +114,16 @@ export function DownloadIcon({ size = 20 }: IconProps) {
   return <Svg size={size}><path d="M12 4v11" {...stroke} /><path d="m7 10 5 5 5-5" {...stroke} /><path d="M5 20h14" {...stroke} /></Svg>
 }
 
+/** 裝到這台裝置:手機裡一個往下的箭頭 */
+export function InstallIcon({ size = 20 }: IconProps) {
+  return (
+    <Svg size={size}>
+      <rect x="6" y="2.5" width="12" height="19" rx="2.5" {...stroke} />
+      <path d="M12 7v7" {...stroke} /><path d="m9 11.5 3 3 3-3" {...stroke} />
+    </Svg>
+  )
+}
+
 /** 上傳 / 匯入檔案 */
 export function UploadIcon({ size = 20 }: IconProps) {
   return <Svg size={size}><path d="M12 15V4" {...stroke} /><path d="m7 9 5-5 5 5" {...stroke} /><path d="M5 20h14" {...stroke} /></Svg>

@@ -13,7 +13,7 @@ import {
   getSyncSpace, hasLocalData, leaveSyncSpace, normalizeSyncKey, setSyncSpace,
 } from '../lib/space'
 import { isStandardSyncKey } from '../../shared/syncKey'
-import { SHARE_DAYS } from '../../shared/limits'
+import { SHARE_DAYS, TRASH_DAYS } from '../../shared/limits'
 import { cloudDeleteText, errorText, humanizeSyncError, spaceProblemText, syncMessage } from '../lib/syncText'
 import { isTouchDevice } from '../lib/share'
 import { canReadClipboard, readClipboardText } from '../lib/clipboard'
@@ -24,16 +24,19 @@ import { clampRetention, getFsrsSettings, saveFsrsSettings, MAX_RETENTION_PCT, M
 import { buildTrainingSet, optimizeParameters, MIN_REVIEWS_TO_OPTIMIZE, RECOMMENDED_REVIEWS } from '../lib/fsrsOptimizer'
 import { APP_VERSION, diagnostics, reportMail, SUPPORT_EMAIL } from '../lib/about'
 import { listMyShares } from '../db/myShares'
+import { deletedDecks } from '../db/repo'
+import { useInstall } from '../lib/install'
 import { useBusy } from '../lib/useBusy'
 import { isImeKey } from '../lib/formKeys'
 import { PageHeader } from '../components/PageHeader'
 import { ListSection, Segmented, softDisabled, Switch } from '../components/controls'
 import { ActionSheet, Sheet } from '../components/Sheet'
 import { useConfirm } from '../components/Confirm'
+import { DeletedDecks } from '../components/DeletedDecks'
 import { ShareLinks } from '../components/ShareLinks'
 import {
-  AlertIcon, BookIcon, CheckIcon, ChevronRightIcon, CodeIcon, DownloadIcon, FileIcon, KeyIcon, LinkIcon, MailIcon, ShieldIcon, SyncIcon,
-  UploadIcon,
+  AlertIcon, BookIcon, CheckIcon, ChevronRightIcon, CodeIcon, DownloadIcon, FileIcon, InstallIcon, KeyIcon, LinkIcon, MailIcon, ShieldIcon,
+  SyncIcon, TrashIcon, UploadIcon,
 } from '../components/icons'
 import './settings.css'
 
@@ -106,6 +109,9 @@ export default function SettingsPage() {
   const [resetMsg, setResetMsg] = useState<Status>(NO_STATUS)
   const shareCount = useLiveQuery(() => listMyShares().then((s) => s.length), []) ?? 0
   const [sharesOpen, setSharesOpen] = useState(false)
+  const deletedCount = useLiveQuery(() => deletedDecks().then((d) => d.length), []) ?? 0
+  const [trashOpen, setTrashOpen] = useState(false)
+  const install = useInstall()
   // 信件連結要是真的 <a href>(長按可以複製地址、點了不必等),所以環境資訊先備好
   const mailInfo = useLiveQuery(() => (SUPPORT_EMAIL === '' ? '' : diagnostics()), []) ?? ''
   // 這頁的動作共用一把鎖:清空本機、還原備份、最佳化參數都跑得久,不該在另一個跑到一半時插隊
@@ -181,7 +187,7 @@ export default function SettingsPage() {
       setFsrsMsg(okMsg(`完成：用 ${set.reviews} 次複習紀錄算出新參數，之後的複習會照它排`))
       requestSync()
     } catch (e) {
-      setFsrsMsg(failMsg(`最佳化失敗：${e instanceof Error ? e.message : String(e)}`))
+      setFsrsMsg(failMsg(`最佳化失敗：${errorText(e)}`))
     }
   })
 
@@ -700,6 +706,15 @@ export default function SettingsPage() {
             if (f) void restoreBackup(f)
           }} />
         </label>
+        {/* 沒刪過牌組的人不必看到這一列 */}
+        {deletedCount > 0 && (
+          <button type="button" className="row" aria-haspopup="dialog" onClick={() => setTrashOpen(true)}>
+            <span className="row-icon"><TrashIcon size={17} /></span>
+            <span className="row-main"><span className="row-title">最近刪除的牌組</span></span>
+            <span className="row-value">{deletedCount} 副</span>
+            <span className="row-chevron"><ChevronRightIcon /></span>
+          </button>
+        )}
       </ListSection>
 
       {/* 沒分享過的人不必看到這一塊 */}
@@ -720,6 +735,11 @@ export default function SettingsPage() {
           <span className="row-main"><span className="row-title">使用說明</span></span>
           <span className="row-chevron"><ChevronRightIcon /></span>
         </Link>
+        {install !== null && (
+          <button type="button" className="row accent" onClick={() => void install()}>
+            <span className="row-icon"><InstallIcon size={17} /></span>安裝到這台裝置
+          </button>
+        )}
         {SUPPORT_EMAIL !== '' && (
           <a className="row" href={reportMail(mailInfo)}>
             <span className="row-icon"><MailIcon size={17} /></span>
@@ -841,6 +861,13 @@ export default function SettingsPage() {
         end={<button type="button" className="btn plain strong" onClick={() => setSharesOpen(false)}>完成</button>}>
         <p className="hint">收回之後，連結就打不開了；沒收回的 {SHARE_DAYS} 天後失效。</p>
         <ShareLinks />
+      </Sheet>
+
+      <Sheet open={trashOpen} onClose={() => setTrashOpen(false)} title="最近刪除的牌組"
+        start={<span />}
+        end={<button type="button" className="btn plain strong" onClick={() => setTrashOpen(false)}>完成</button>}>
+        <p className="hint">刪掉的牌組留 {TRASH_DAYS} 天，復原時字和複習進度都會回來；過了就救不回來。</p>
+        <DeletedDecks />
       </Sheet>
 
       <ActionSheet open={adoptChoice !== null} onClose={() => setAdoptChoice(null)}

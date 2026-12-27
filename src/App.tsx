@@ -1,5 +1,8 @@
-import { Suspense, useEffect } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom'
+import { db } from './db/db'
+import { setupBadge } from './lib/badge'
+import { keepStorage, StorageBlockedError } from './lib/storage'
 import { setupAutoSync } from './lib/sync'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { Loading } from './components/Loading'
@@ -61,6 +64,19 @@ function NotFound() {
     </>
   )
 }
+
+/**
+ * 資料庫打不開時,useLiveQuery 不會報錯(Dexie 把它當成「等一下會再打開」),每一頁都停在「載入中」。
+ * 所以自己開一次,開不了就交給錯誤畫面講原因
+ */
+function DatabaseCheck() {
+  const [error, setError] = useState<StorageBlockedError | null>(null)
+  useEffect(() => { db.open().catch((e: unknown) => setError(new StorageBlockedError(String(e)))) }, [])
+  if (error !== null) throw error
+  return null
+}
+/** 只有文字、不碰資料庫的頁面:瀏覽器擋下網站資料時照樣看得到(商店、使用者會直接連到隱私權政策) */
+const STATIC_PAGES = ['/guide', '/licenses', '/privacy', '/terms']
 
 /** 換頁時回到頂端(BrowserRouter 不會自己做,新頁面會停在上一頁的捲動位置) */
 function ScrollToTop() {
@@ -140,6 +156,7 @@ function Shell() {
           {/* 換網址就收掉錯誤畫面:出錯後點分頁列換頁就重新來過(不然錯誤畫面會一直留著,設定頁的修復工具也到不了)。
               不當 key 用:複習完一副按「繼續複習其他牌組」只是換網址,復原紀錄要留著 */}
           <ErrorBoundary resetKey={pathname}>
+            {!STATIC_PAGES.includes(pathname) && <DatabaseCheck />}
             <Suspense fallback={<Loading />}>
               <Routes>
                 <Route path="/" element={<DeckList />} />
@@ -166,6 +183,9 @@ function Shell() {
 export default function App() {
   useEffect(() => {
     setupAutoSync()
+    setupBadge()
+    // 有東西了才請瀏覽器留著(只是路過看看的人不必);第一次建好牌組的人,下次打開或開始複習時再請(Review.tsx)
+    void db.decks.count().then((n) => { if (n > 0) void keepStorage() }, () => {})
     // 開場閒下來後先把其他頁面抓回來,點分頁就不用等網路
     prefetchRoutes([loadDeckDetail, loadImportPage, loadStatsPage, loadSettingsPage, loadGuidePage])
   }, [])

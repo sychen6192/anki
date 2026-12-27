@@ -10,7 +10,8 @@ export interface ReloadDeps {
 }
 
 const browserDeps = (): ReloadDeps => ({
-  storage: sessionStorage,
+  // 用到才讀:瀏覽器擋下網站資料時,連碰一下 sessionStorage 都會丟錯
+  storage: { getItem: (k) => sessionStorage.getItem(k), setItem: (k, v) => sessionStorage.setItem(k, v) },
   reload: () => window.location.reload(),
   now: Date.now,
 })

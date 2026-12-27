@@ -1,6 +1,7 @@
 import type { Table, UpdateSpec } from 'dexie'
 import { db, normalizeRow, type Local } from '../db/db'
 import { liveNotesOf } from '../db/queries'
+import { stampAfter } from '../db/stamp'
 import type {
   CardRecord, DeckRecord, NoteRecord, ReviewLogRecord, SettingRecord,
   SyncPush, SyncPullResponse, SyncPushResponse,
@@ -184,6 +185,7 @@ const cardKey = (noteId: string, direction: string) => `${noteId}|${direction}`
  *    id 不同就不會有 LWW 衝突,兩張都存活,之後每次複習都重複一次。
  *
  * 收斂用新的 updated_at + dirty 寫回,所以修正本身也會經 LWW 傳播出去。
+ * 孤兒的時間也要晚於牌組刪除的時間:復原牌組時(repo.ts 的 restoreDeck)靠它認得是一起刪掉的。
  * 判準在每台裝置上都一樣(重複時保留 id 較小者),因此不會互相打架。
  *
  * touched:這次合併寫進來的字(含卡片所屬的字)。殘骸只會出在它們身上 —— 本機的操作都在交易裡、
@@ -191,10 +193,13 @@ const cardKey = (noteId: string, direction: string) => `${noteId}|${direction}`
  * 沒給、或一次動到很多字的時候才整張表看。回傳改了幾列。
  */
 export async function reconcile(touched?: ReadonlySet<string>): Promise<number> {
-  const stamp = { deleted: 1 as const, updated_at: Date.now(), dirty: 1 as const }
+  const remove = (row: { id: string; updated_at: number }, after?: { updated_at: number }) => (
+    { key: row.id, changes: { deleted: 1 as const, updated_at: stampAfter([row, after]), dirty: 1 as const } })
   const deletedDecks = (await db.decks.toArray()).filter((d) => d.deleted)
-  const orphans = (await Promise.all(deletedDecks.map((d) => liveNotesOf(d.id).primaryKeys()))).flat()
-  await db.notes.bulkUpdate(orphans.map((key) => ({ key, changes: stamp })))
+  const removals = (await Promise.all(deletedDecks.map(async (d) =>
+    (await liveNotesOf(d.id).toArray()).map((n) => remove(n, d))))).flat()
+  await db.notes.bulkUpdate(removals)
+  const orphans = removals.map((r) => r.key)
 
   const scope = touched !== undefined && touched.size + orphans.length <= RECONCILE_SCAN_ABOVE
     ? [...new Set([...touched, ...orphans])] : null
@@ -207,14 +212,14 @@ export async function reconcile(touched?: ReadonlySet<string>): Promise<number> 
   const deadNotes = new Set<string>()
   for (const n of notes) if (n?.deleted) deadNotes.add(n.id)
   const live = new Set<string>()
-  const extra: string[] = []
+  const extra: ReturnType<typeof remove>[] = []
   for (const card of cards.sort((a, b) => (a.id < b.id ? -1 : 1))) {
     if (card.deleted) continue
     const key = cardKey(card.note_id, card.direction)
-    if (deadNotes.has(card.note_id) || live.has(key)) extra.push(card.id)
+    if (deadNotes.has(card.note_id) || live.has(key)) extra.push(remove(card))
     else live.add(key)
   }
-  await db.cards.bulkUpdate(extra.map((key) => ({ key, changes: stamp })))
+  await db.cards.bulkUpdate(extra)
   return orphans.length + extra.length
 }
 

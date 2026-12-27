@@ -1,13 +1,15 @@
+import { isStorageFull } from './storage'
 import type { CloudDeleteResult, SpaceProblem, SyncResult } from './sync'
 
 /** 瀏覽器的「連不上」:Chrome 是 Failed to fetch,Safari 是 Load failed,Firefox 是 NetworkError… */
 const NETWORK_ERROR = /load failed|failed to fetch|networkerror|network request failed|network connection|typeerror/i
 
 /**
- * 同步以外的錯誤訊息(分享、查字典、自動標註):連不上網路時講人話,其他照原本的訊息。
+ * 同步以外的錯誤訊息(分享、查字典、存檔):連不上網路、裝置空間滿了時講人話,其他照原本的訊息。
  * 不然朋友在收訊差的地方打開分享連結,看到的是一行「Failed to fetch」。
  */
 export function errorText(e: unknown): string {
+  if (isStorageFull(e)) return '這台裝置的空間滿了，沒有存進去；清出一點空間再試一次'
   const message = e instanceof Error ? e.message : String(e)
   return NETWORK_ERROR.test(message) ? '連不上伺服器，確認網路後再試一次' : message
 }

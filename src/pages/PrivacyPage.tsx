@@ -1,4 +1,4 @@
-import { SHARE_DAYS } from '../../shared/limits'
+import { SHARE_DAYS, TRASH_DAYS } from '../../shared/limits'
 import { ExternalLink } from '../components/ExternalLink'
 import { LegalContact, LegalPage } from '../components/LegalPage'
 
@@ -62,10 +62,11 @@ export default function PrivacyPage() {
         <ul className="guide-list">
           <li><b>查看、更正</b>：資料都在 App 裡，可以直接看、直接改</li>
           <li><b>匯出</b>：「設定」→「下載完整備份」，或在牌組頁匯出 CSV</li>
+          <li><b>刪除牌組或單字</b>：其他裝置會跟著刪除。伺服器先留著內容（牌組 {TRASH_DAYS} 天內可以復原），刪除超過 {TRASH_DAYS} 天就清掉</li>
           <li><b>刪除雲端資料</b>：「設定」→「同步金鑰」→「刪除雲端資料」，馬上刪除。伺服器只留下金鑰的雜湊值（不能還原成金鑰），用來告訴其他裝置這份已經刪了</li>
           <li><b>刪除裝置上的資料</b>：移除 App，或在瀏覽器清除這個網站的資料</li>
         </ul>
-        <p>資料庫的還原備份最多保留 30 天，刪除的內容過了這段時間就完全消失。</p>
+        <p>為了在出事時救得回來，資料庫另外有還原備份，最多保留 30 天；從伺服器刪除、清掉的內容，過了這段時間就完全消失。</p>
       </section>
 
       <section className="guide-card card">

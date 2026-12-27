@@ -100,6 +100,8 @@ export class AppDB extends Dexie {
       await fill('notes')
       await fill('cards')
     })
+    // 更新之後還開著的舊分頁(跑的是舊程式)會寫進沒有 example 的字:讀的時候補上,搜尋、編輯才不會壞掉
+    this.notes.hook('reading', (n) => (n === undefined ? n : normalizeRow('notes', n)))
   }
 }
 

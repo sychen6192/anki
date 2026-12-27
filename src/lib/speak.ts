@@ -2,6 +2,8 @@
 // 免後端、免費、可離線 —— 在 Apple 裝置上用的就是系統日語語音(Kyoko/加強版),
 // 聽起來與 iOS 翻譯一致;其他平台用該裝置最好的日語語音。
 
+import { readLocal, writeLocal } from './localStore'
+
 export function isSpeechSupported(): boolean {
   return typeof window !== 'undefined' && 'speechSynthesis' in window
 }
@@ -28,22 +30,8 @@ export function speak(text: string): void {
   synth.speak(u)
 }
 
-// 「翻面自動唸讀音」開關:設定頁與複習畫面共用。存在這台裝置(不同步),
-// 隱私模式等讀寫 localStorage 會丟錯的情況就當作關閉。
+// 「翻面自動唸讀音」開關:設定頁與複習畫面共用。存在這台裝置(不同步)
 const AUTO_SPEAK_KEY = 'auto-speak'
 
-export function readAutoSpeak(): boolean {
-  try {
-    return localStorage.getItem(AUTO_SPEAK_KEY) === '1'
-  } catch {
-    return false
-  }
-}
-
-export function writeAutoSpeak(on: boolean): void {
-  try {
-    localStorage.setItem(AUTO_SPEAK_KEY, on ? '1' : '0')
-  } catch {
-    // 存不起來就只在這次有效
-  }
-}
+export const readAutoSpeak = (): boolean => readLocal(AUTO_SPEAK_KEY) === '1'
+export const writeAutoSpeak = (on: boolean): void => writeLocal(AUTO_SPEAK_KEY, on ? '1' : '0')

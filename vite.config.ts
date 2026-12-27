@@ -44,6 +44,11 @@ export default defineConfig({
         scope: '/',
         display: 'standalone',
         categories: ['education', 'productivity'],
+        // 長按 App 圖示(Android)、在工作列圖示按右鍵(Windows)直接到這幾個地方
+        shortcuts: [
+          { name: '開始複習', url: '/review/all', icons: [{ src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' }] },
+          { name: '統計', url: '/stats', icons: [{ src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' }] },
+        ],
         theme_color: '#1a66e8',
         background_color: '#f2f2f7',
         icons: [

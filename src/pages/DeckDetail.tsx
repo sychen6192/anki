@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { flushSync } from 'react-dom'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { errorText } from '../lib/syncText'
 import { db } from '../db/db'
 import { liveCardsOf, liveNotesOf, todayReviewLogs } from '../db/queries'
 import { sortDecks } from '../lib/deckOrder'
+import type { DeletedDeckState } from './DeckList'
 import {
   createNote, enableReverseCards, moveNote, restoreCardsSuspended, restoreNote, setNotesSuspendedUndoable,
   softDeleteDeck, softDeleteNote, updateDeck, updateNote, type NoteInput,
@@ -37,7 +38,7 @@ import {
   SlidersIcon, SortIcon, SparklesIcon, TrashIcon, CloseIcon, FileIcon,
 } from '../components/icons'
 import type { CardSuspended, NoteRecord } from '../../shared/types'
-import { MAX_FIELD_CHARS, SHARE_DAYS } from '../../shared/limits'
+import { MAX_FIELD_CHARS, SHARE_DAYS, TRASH_DAYS } from '../../shared/limits'
 import './deck.css'
 
 const EMPTY = { expression: '', reading: '', meaning: '', reversed: false, accent: '', example: '' } satisfies NoteInput
@@ -93,9 +94,6 @@ function noteStateBadge(cards: CardLite[] | undefined, now: number) {
   }
   return null
 }
-
-// 連不上網路時講人話(不是瀏覽器的「Failed to fetch」)
-const errText = errorText
 
 export default function DeckDetail() {
   const { deckId } = useParams()
@@ -221,6 +219,38 @@ export default function DeckDetail() {
   // 分享失敗時給不給「重試」:牌組太大的話再傳一次也一樣
   const [shareCanRetry, setShareCanRetry] = useState(false)
 
+  const openNew = () => {
+    lookupSeq.current++
+    setEditingId('new'); setForm(EMPTY); setMoveTo(null); setAddedLabel(null); setAddedAny(false); setErrMsg(null); setAccentHint(''); setAccentErr(''); setRequiredErr(null); setLooking(false)
+  }
+  const openEdit = (n: NoteRecord) => {
+    lookupSeq.current++
+    setLooking(false)
+    setEditingId(n.id)
+    setMoveTo(null)
+    setAddedLabel(null)
+    setErrMsg(null)
+    setAccentHint('')
+    setAccentErr('')
+    setRequiredErr(null)
+    setForm({ expression: n.expression, reading: n.reading, meaning: n.meaning, reversed: n.reversed === 1, accent: n.accent, example: n.example })
+  }
+  const closeNote = () => {
+    lookupSeq.current++
+    setEditingId(null); setForm(EMPTY); setMoveTo(null); setAddedLabel(null); setAddedAny(false); setErrMsg(null); setAccentErr(''); setRequiredErr(null); setLooking(false)
+  }
+
+  // 統計頁「常忘的字」連過來帶著 ?note=:直接打開那個字。用過就從網址拿掉,重新整理、按上一頁都不再打開
+  const [searchParams, setSearchParams] = useSearchParams()
+  const wanted = searchParams.get('note')
+  const loaded = notes !== undefined
+  useEffect(() => {
+    if (wanted === null || !loaded) return
+    const note = notes.find((n) => n.id === wanted)
+    if (note !== undefined) openEdit(note)
+    setSearchParams({}, { replace: true })
+  }, [wanted, loaded])
+
   // 卡片也要等:還沒讀到時算出來是 0 張,按鈕會先閃一下「今天完成了」
   if (deck === undefined || !notes || !todayLogs || !deckCards) return <Loading />
   if (deck === null || deck.deleted) {
@@ -314,7 +344,7 @@ export default function DeckDetail() {
       setErrMsg(null)
       requestSync()
     } catch (e) {
-      setErrMsg(`操作失敗：${errText(e)}`)
+      setErrMsg(`操作失敗：${errorText(e)}`)
     }
   })
 
@@ -341,7 +371,7 @@ export default function DeckDetail() {
       } else if (quiet) setAccentHint('字典查無，可以手動輸入')
       else setErrMsg('字典查無此字的重音')
     } catch (e) {
-      if (!quiet && seq === lookupSeq.current) setErrMsg(`查詢失敗：${errText(e)}`)
+      if (!quiet && seq === lookupSeq.current) setErrMsg(`查詢失敗：${errorText(e)}`)
     } finally {
       if (seq === lookupSeq.current) setLooking(false)
     }
@@ -370,7 +400,7 @@ export default function DeckDetail() {
       setErrMsg(null)
       requestSync()
     } catch (e) {
-      setErrMsg(`自動標註失敗：${errText(e)}`)
+      setErrMsg(`自動標註失敗：${errorText(e)}`)
     } finally {
       setProgressMsg(null)
     }
@@ -392,30 +422,9 @@ export default function DeckDetail() {
       setErrMsg(null)
       requestSync()
     } catch (e) {
-      setErrMsg(`開啟反向卡失敗：${errText(e)}`)
+      setErrMsg(`開啟反向卡失敗：${errorText(e)}`)
     }
   })
-
-  const openNew = () => {
-    lookupSeq.current++
-    setEditingId('new'); setForm(EMPTY); setMoveTo(null); setAddedLabel(null); setAddedAny(false); setErrMsg(null); setAccentHint(''); setAccentErr(''); setRequiredErr(null); setLooking(false)
-  }
-  const openEdit = (n: NoteRecord) => {
-    lookupSeq.current++
-    setLooking(false)
-    setEditingId(n.id)
-    setMoveTo(null)
-    setAddedLabel(null)
-    setErrMsg(null)
-    setAccentHint('')
-    setAccentErr('')
-    setRequiredErr(null)
-    setForm({ expression: n.expression, reading: n.reading, meaning: n.meaning, reversed: n.reversed === 1, accent: n.accent, example: n.example })
-  }
-  const closeNote = () => {
-    lookupSeq.current++
-    setEditingId(null); setForm(EMPTY); setMoveTo(null); setAddedLabel(null); setAddedAny(false); setErrMsg(null); setAccentErr(''); setRequiredErr(null); setLooking(false)
-  }
 
   const saveNote = () => run(async () => {
     if (!form.expression.trim() || !form.meaning.trim()) {
@@ -496,7 +505,7 @@ export default function DeckDetail() {
       closeNote()
       requestSync()
     } catch (e) {
-      setErrMsg(`操作失敗：${errText(e)}`)
+      setErrMsg(`操作失敗：${errorText(e)}`)
     }
   })
 
@@ -523,7 +532,7 @@ export default function DeckDetail() {
       toast.show('已儲存牌組設定')
       requestSync()
     } catch (e) {
-      setErrMsg(`操作失敗：${errText(e)}`)
+      setErrMsg(`操作失敗：${errorText(e)}`)
     }
   })
 
@@ -559,7 +568,7 @@ export default function DeckDetail() {
       }
     } catch (e) {
       if (!live()) return
-      setShareMsg(`分享失敗：${errText(e)}`)
+      setShareMsg(`分享失敗：${errorText(e)}`)
       setShareCanRetry(!(e instanceof ShareTooLargeError))
     }
   }
@@ -591,9 +600,11 @@ export default function DeckDetail() {
   }
 
   const removeDeck = () => run(async () => {
+    const byKeyboard = keyboardFocused()
     const ok = await confirm({
       title: `刪除「${deck.name}」？`,
-      message: `牌組裡的 ${notes.length} 個字和複習進度會一起刪除。`,
+      message: notes.length === 0 ? undefined
+        : `牌組裡的 ${notes.length} 個字和複習進度會一起刪除。${TRASH_DAYS} 天內可以到「設定」復原。`,
       confirmLabel: '刪除',
       destructive: true,
     })
@@ -603,10 +614,12 @@ export default function DeckDetail() {
       setErrMsg(null)
       requestSync()
       // 大牌組刪得久,這段時間點了別的分頁就別再把人拉回牌組(網址在換頁當下就變了);
-      // 用 replace:上一頁不會回到已經刪掉的牌組
-      if (window.location.pathname === `/deck/${deck.id}`) navigate('/', { replace: true })
+      // 用 replace:上一頁不會回到已經刪掉的牌組。空牌組沒有東西好復原,不提示
+      if (window.location.pathname !== `/deck/${deck.id}`) return
+      const deleted: DeletedDeckState = { id: deck.id, name: deck.name, byKeyboard }
+      navigate('/', { replace: true, state: notes.length === 0 ? null : { deleted } })
     } catch (e) {
-      setErrMsg(`操作失敗：${errText(e)}`)
+      setErrMsg(`操作失敗：${errorText(e)}`)
     }
   })
 
@@ -627,7 +640,7 @@ export default function DeckDetail() {
       }, { focusAction: viaKeyboard })
       requestSync()
     } catch (e) {
-      setErrMsg(`操作失敗：${errText(e)}`)
+      setErrMsg(`操作失敗：${errorText(e)}`)
     }
   })
 

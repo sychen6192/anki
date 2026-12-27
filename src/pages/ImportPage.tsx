@@ -52,9 +52,6 @@ const MODE_TITLES: Record<Mode, string> = {
 const CSV_EXAMPLE = ['単語', 'たんご', '單字'].join(',')
 const isMode = (m: string | null): m is Mode => m === 'csv' || m === 'apkg' || m === 'templates' || m === 'share'
 
-// 連不上網路時講人話(不是瀏覽器的「Failed to fetch」)
-const errText = errorText
-
 /** 超過 n 個字的截斷加「…」(用 Array.from 數,不把罕用字、emoji 切成半個) */
 function clip(s: string, n: number): string {
   if (s.length <= n) return s
@@ -270,7 +267,7 @@ export default function ImportPage() {
       .then((d) => { if (!cancelled) setShared(d) })
       .catch((e: unknown) => {
         if (cancelled) return
-        setShareLoadErr(errText(e))
+        setShareLoadErr(errorText(e))
         setShareLoadRetryable(!(e instanceof ShareNotFoundError))
       })
     return () => { cancelled = true }
@@ -433,7 +430,7 @@ export default function ImportPage() {
       // 解析可能好幾秒:這段期間換到別的分頁,就不去動那一頁的目標與名稱
       if (modeRef.current === 'apkg') applyFileName(result.deckName || file.name.replace(/\.(apkg|colpkg)$/i, ''))
     } catch (e) {
-      setErrMsg(e instanceof Error ? e.message : String(e))
+      setErrMsg(errorText(e))
     } finally {
       setParsing(false)
     }
@@ -465,7 +462,7 @@ export default function ImportPage() {
     } catch (e) {
       setSummary(null)
       // 「匯入失敗」只加在真的匯入時:選了檔案卻讀不出來(onApkgFile)還沒開始匯入,訊息本身就講清楚了
-      setErrMsg(`匯入失敗：${e instanceof Error ? e.message : String(e)}`)
+      setErrMsg(`匯入失敗：${errorText(e)}`)
     }
   })
 
@@ -516,7 +513,7 @@ export default function ImportPage() {
           announce(summaryText(r.summary))
         }
       } catch (e) {
-        if (gen === shareGen.current) setShareImportErr(errText(e))
+        if (gen === shareGen.current) setShareImportErr(errorText(e))
       }
     })
   }

@@ -343,6 +343,7 @@ input.switch:disabled { opacity: var(--disabled-opacity); cursor: default; }
 
 /* ---------- 載入中 ---------- */
 .loading { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 48px 0; color: var(--text-2); font-size: var(--fs-small); }
+.loading-stuck { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
 .spinner {
   width: 16px; height: 16px; border-radius: 50%;
   border: 2px solid var(--fill); border-top-color: var(--accent);
@@ -624,6 +625,7 @@ dialog[data-closing], dialog[data-closing]::backdrop { pointer-events: none; }
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 /* 錯誤內容和上面的按鈕分開一點,和它自己的說明貼近 */
+.crash-causes { padding-left: 1.2em; display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-subhead); color: var(--text-2); }
 .crash-detail-label { margin-top: 12px; }
 .crash-detail-label + .crash-detail { margin-top: -6px; }
 @media (min-width: 768px) {

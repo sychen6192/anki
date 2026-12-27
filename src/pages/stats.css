@@ -114,3 +114,13 @@
   /* 刻度線被換成全黑的 CanvasText 會比長條還搶眼 */
   .bars-grid span { border-top-color: GrayText; }
 }
+
+/* 常忘的字:列貼齊卡片左右緣,分隔線從字的起點開始(和 .list 一樣) */
+.hard-words { list-style: none; padding: 0; margin: -6px -16px 0; }
+.hard-words li + li .row::before {
+  content: ''; position: absolute; top: 0; right: 0; left: 16px; border-top: 0.5px solid var(--separator);
+}
+.hard-words .row:focus-visible { outline-offset: -2px; border-radius: var(--radius); }
+.hard-word { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; font-size: var(--fs-headline); font-weight: 600; overflow-wrap: anywhere; }
+.hard-word small { font-size: var(--fs-subhead); font-weight: 400; color: var(--text-2); }
+.hard-more { align-self: center; margin: -4px 0; }

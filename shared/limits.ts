@@ -5,5 +5,8 @@
  */
 export const MAX_FIELD_CHARS = 20_000
 
+/** 刪掉的牌組幾天內可以復原。過了這個天數,伺服器把刪掉的牌組、字的文字內容清掉(只留 id 與刪除標記) */
+export const TRASH_DAYS = 30
+
 /** 分享的連結幾天後失效(伺服器之後清掉)。介面、隱私權政策寫的是同一個數字 */
 export const SHARE_DAYS = 180

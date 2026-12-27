@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
 import { sortDecks } from '../lib/deckOrder'
-import { createDeck } from '../db/repo'
+import { createDeck, restoreDeck } from '../db/repo'
 import { countOf, currentStreak, decksToday } from '../db/queries'
 import { startOfToday } from '../lib/queue'
 import { useNow } from '../lib/useNow'
 import { adoptSyncSpace, CLOUD_DELETED, generateSyncKey, getSyncSpace, SYNC_SINCE } from '../lib/space'
-import { humanizeSyncError, syncMessage } from '../lib/syncText'
 import { isStandaloneApp, isTouchDevice, storageSeparateFromApp } from '../lib/share'
-import { dropDeletedLastSpace, syncNow } from '../lib/sync'
+import { dropDeletedLastSpace, requestSync, syncNow } from '../lib/sync'
+import { errorText, humanizeSyncError, syncMessage } from '../lib/syncText'
+import { readLocal, writeLocal } from '../lib/localStore'
+import { showBadge } from '../lib/badge'
+import { useInstall } from '../lib/install'
 import { useBusy } from '../lib/useBusy'
 import { Loading } from '../components/Loading'
 import { PageHeader } from '../components/PageHeader'
@@ -23,6 +26,10 @@ import {
 import './home.css'
 
 const KEY_HINT_DISMISSED = 'key-hint-dismissed'
+const INSTALL_HINT_DISMISSED = 'install-hint-dismissed'
+
+/** 牌組頁刪掉牌組之後回到首頁時帶著的:在這裡提示,可以馬上復原 */
+export interface DeletedDeckState { id: string; name: string; byKeyboard: boolean }
 
 /** 在瀏覽器裡開(不是主畫面的 App),而且這個瀏覽器的資料和裝好的 App 分開存(iPhone、Mac Safari…) */
 function inSeparateBrowser(): boolean {
@@ -129,8 +136,10 @@ export default function DeckList() {
   // 別台刪了雲端資料、這台同步時才發現(見 forgetDeletedSpace):講一聲,不然只會覺得同步默默停了
   const cloudDeleted = useLiveQuery(() => db.meta.get(CLOUD_DELETED), [])
   const [keyHintDismissed, setKeyHintDismissed] = useState(
-    () => localStorage.getItem(KEY_HINT_DISMISSED) === '1',
+    () => readLocal(KEY_HINT_DISMISSED) === '1',
   )
+  const [installHintDismissed, setInstallHintDismissed] = useState(() => readLocal(INSTALL_HINT_DISMISSED) === '1')
+  const install = useInstall()
   const [newKey, setNewKey] = useState<string | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const [newDeckOpen, setNewDeckOpen] = useState(false)
@@ -140,7 +149,24 @@ export default function DeckList() {
   const [enabling, runEnable] = useBusy()
   const toast = useToast()
 
-  if (!home || !reviews || space === undefined) return <Loading />
+  // 剛從牌組頁刪掉一副:等畫面好了再提示(焦點才放得上去)。看過就從這一頁的紀錄拿掉,重新整理不會再出現
+  const { state } = useLocation() as { state: { deleted?: DeletedDeckState } | null }
+  const deleted = state?.deleted
+  const ready = home !== undefined && reviews !== undefined && space !== undefined
+  useEffect(() => {
+    if (deleted === undefined || !ready) return
+    navigate('.', { replace: true, state: null })
+    toast.show(`已刪除「${deleted.name}」`, {
+      label: '復原',
+      onClick: () => void restoreDeck(deleted.id).then(() => requestSync(), (e: unknown) => toast.show(`沒有復原：${errorText(e)}`)),
+    }, { focusAction: deleted.byKeyboard })
+  }, [deleted, ready])
+
+  // App 圖示上的數字跟首頁一致(離開 App 時會再更新一次,見 lib/badge.ts)
+  const dueCount = home === undefined ? undefined : [...home.today.values()].reduce((n, d) => n + countOf(d.counts), 0)
+  useEffect(() => { if (dueCount !== undefined) void showBadge(dueCount) }, [dueCount])
+
+  if (!ready) return <Loading />
 
   const { decks, today } = home
   const total = { news: 0, learn: 0, rev: 0 }
@@ -161,6 +187,9 @@ export default function DeckList() {
   const showCloudDeleted = cloudDeleted !== undefined && space === ''
   const showKeyHint = newKey === null && space === '' && !keyHintDismissed && decks.length > 0
     && (reviews.any || inBrowser) && !showCloudDeleted
+  // 能直接安裝的瀏覽器(Chrome、Edge…):背過一輪再提,一次只出現一條提示
+  const showInstallHint = install !== null && !installHintDismissed && reviews.any && newKey === null
+    && !showKeyHint && !showCloudDeleted
   // 偶爾一次同步失敗(捷運、電梯)不必嚇人:導覽列的小紅點就夠。超過一天沒同步成功才在首頁提醒
   // 從上次成功、或開始同步這組金鑰的時候算起(剛開啟同步第一次就失敗,不是「超過一天」)
   const stamp = (row: { value: number | string } | undefined) => (typeof row?.value === 'number' ? row.value : 0)
@@ -264,8 +293,21 @@ export default function DeckList() {
             {/* 在別台已經有金鑰的人按「開啟同步」會另開一個新空間:給他一條輸入金鑰(帶過去合併)的路 */}
             <Link className="link" to="/settings?key=1">已經有金鑰</Link>
             <button className="link" onClick={() => {
-              localStorage.setItem(KEY_HINT_DISMISSED, '1')
+              writeLocal(KEY_HINT_DISMISSED, '1')
               setKeyHintDismissed(true)
+            }}>略過</button>
+          </span>
+        </div>
+      )}
+
+      {showInstallHint && !showSyncProblem && (
+        <div className="notice">
+          <span className="notice-text">安裝成 App，打開更快、離線也能背。</span>
+          <span className="notice-actions">
+            <button className="link" onClick={() => void install()}>安裝</button>
+            <button className="link" onClick={() => {
+              writeLocal(INSTALL_HINT_DISMISSED, '1')
+              setInstallHintDismissed(true)
             }}>略過</button>
           </span>
         </div>

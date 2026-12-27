@@ -28,7 +28,9 @@ import {
 } from '../db/queries'
 import { reviewKeyAction, type KeyTarget } from '../lib/reviewKeys'
 import { nextOnEnter } from '../lib/formKeys'
+import { keepStorage } from '../lib/storage'
 import { requestSync } from '../lib/sync'
+import { errorText } from '../lib/syncText'
 import { pageScrollTop, scrollPageTo } from '../lib/scroller'
 import type { CardRecord, DeckRecord, NoteRecord } from '../../shared/types'
 import './review.css'
@@ -172,6 +174,8 @@ export default function Review() {
   // 那個字會隔更久才出現
   const [newbie, setNewbie] = useState(false)
   useEffect(() => { void db.review_logs.count().then((n) => setNewbie(n < 30)) }, [])
+  // 開始背了,就請瀏覽器不要在空間不足時清掉進度
+  useEffect(() => { void keepStorage() }, [])
   const wordRef = useRef<HTMLParagraphElement>(null)
   const editReadingRef = useRef<HTMLInputElement>(null)
   const editMeaningRef = useRef<HTMLInputElement>(null)
@@ -400,7 +404,7 @@ export default function Review() {
         showToast({ word, after: '在其他裝置更新過了，換下一張' }, false)
         await loadNext().catch(() => {})
       } else {
-        setErrMsg(`評分未儲存：${e instanceof Error ? e.message : String(e)}`)
+        setErrMsg(`評分未儲存：${errorText(e)}`)
       }
     } finally {
       answering.current = false
@@ -437,7 +441,7 @@ export default function Review() {
       showToast({ word, after: value === 2 ? '已標為會了，不會再出現' : '先不學了，牌組頁的「先不學」可以恢復' })
       await loadNext()
     } catch (e) {
-      setErrMsg(`標記失敗：${e instanceof Error ? e.message : String(e)}`)
+      setErrMsg(`標記失敗：${errorText(e)}`)
     } finally {
       answering.current = false
     }
@@ -475,7 +479,7 @@ export default function Review() {
       setEditing(null)
       setEditErr(null)
     } catch (e) {
-      setEditErr(`儲存失敗：${e instanceof Error ? e.message : String(e)}`)
+      setEditErr(`儲存失敗：${errorText(e)}`)
     } finally {
       answering.current = false
     }
@@ -501,7 +505,7 @@ export default function Review() {
       setErrMsg(null)
       await loadNext(entry.kind === 'rate' ? entry.card.id : entry.cardId, restore)
     } catch (e) {
-      setErrMsg(`復原失敗：${e instanceof Error ? e.message : String(e)}`)
+      setErrMsg(`復原失敗：${errorText(e)}`)
     } finally {
       answering.current = false
     }

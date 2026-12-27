@@ -6,6 +6,7 @@ import type {
 import { isStandardSyncKey } from '../shared/syncKey'
 import { MAX_FIELD_CHARS, SHARE_DAYS } from '../shared/limits'
 import { derivedId } from '../shared/derivedId'
+import { cleanup } from './cleanup'
 
 /** 限流器(wrangler.jsonc 的 ratelimits)。每一種的次數與時間窗不同,所以各自一個綁定 */
 type LimiterName =
@@ -723,4 +724,7 @@ app.get('/api/share/:code', limit('SHARE_READ_LIMITER', 60), async (c) => {
   return c.json({ name: row.name, rows: JSON.parse(row.payload) })
 })
 
-export default app
+export default Object.assign(app, {
+  /** 每天一次的清理(wrangler.jsonc 的 triggers) */
+  scheduled: (_event: ScheduledController, env: Pick<Env, 'DB'>, ctx: ExecutionContext): void => { ctx.waitUntil(cleanup(env.DB)) },
+})

@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { APP_VERSION, reportMail, SUPPORT_EMAIL } from '../lib/about'
+import { StorageBlockedError } from '../lib/storage'
 
 interface Props {
   children: ReactNode
@@ -32,6 +33,24 @@ export class ErrorBoundary extends Component<Props, State> {
 
   render() {
     if (!this.state.error) return this.props.children
+    // 資料庫打不開時,「資料還在」不一定是真的,重新載入也沒用:講原因和辦法
+    if (this.state.error instanceof StorageBlockedError) {
+      return (
+        <div className="crash">
+          <h1 ref={this.focusHeading} tabIndex={-1}>這個瀏覽器不讓字卡存資料</h1>
+          <p className="hint">字卡的牌組和進度存在瀏覽器裡，現在讀不到也存不進去。先重新載入試試；還是一樣的話，常見的原因：</p>
+          <ul className="crash-causes">
+            <li>瀏覽器封鎖了 cookie 或網站資料：在瀏覽器設定裡允許這個網站</li>
+            <li>用的是不能存資料的隱私瀏覽視窗：換成一般視窗</li>
+            <li>裝置的空間滿了：清出一點空間</li>
+          </ul>
+          <div className="btn-stack">
+            <button className="btn" onClick={() => window.location.reload()}>重新載入</button>
+          </div>
+          <pre className="crash-detail">{this.state.error.message}</pre>
+        </div>
+      )
+    }
     return (
       <div className="crash">
         <h1 ref={this.focusHeading} tabIndex={-1}>出了點問題</h1>
