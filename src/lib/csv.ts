@@ -45,6 +45,20 @@ const EXPORT_HEADERS = ['單字', '讀音', '意思', '重音', '例句']
 const FORMULA_CELL = /^'*[=+\-@\t＝＋－＠]/
 const unescapeCell = (s: string): string => (s.startsWith("'") && FORMULA_CELL.test(s) ? s.slice(1) : s)
 
+/**
+ * 去掉最後面整列空白的列。從最後一列往前看,不用 /(?:\r?\n[^\S\r\n]*)+$/:
+ * 表格中間夾著一大段空白列(在很下面打過一個字的 Excel)時,它每一列都要重試到底,四萬列要半分鐘
+ */
+function dropBlankTail(text: string): string {
+  let end = text.length
+  while (end > 0) {
+    const newline = text.lastIndexOf('\n', end - 1)
+    if (newline === -1 || /[\S\r]/.test(text.slice(newline + 1, end))) break
+    end = text[newline - 1] === '\r' ? newline - 1 : newline
+  }
+  return text.slice(0, end)
+}
+
 export function parseCsv(text: string): string[][] {
   // greedy:只有逗號或空白的列(Excel 常在表格下面留一堆「,,」)也不算一列,
   // 不然預覽會說「有 N 列缺少單字或意思」,讓人去找根本不存在的資料。
@@ -52,10 +66,8 @@ export function parseCsv(text: string): string[][] {
   // 第一格(或最後一格)空著時,trim 會吃掉那一列的 tab,那列少一欄 —— 表頭少一欄是整份錯位,
   // 列數少的兩欄資料則會讓 Papa 猜不出是 tab 分隔。開頭的空白列還是要去掉(Papa 只看前 10 列猜分隔符號,
   // 全是空白列就猜成逗號);開頭引號前、結尾引號後的空格也會讓引號對不起來
-  const trimmed = text
-    .replace(/^(?:[^\S\r\n]*\r?\n)+/, '')
+  const trimmed = dropBlankTail(text.replace(/^(?:[^\S\r\n]*\r?\n)+/, ''))
     .replace(/^ +(?=")/, '')
-    .replace(/(?:\r?\n[^\S\r\n]*)+$/, '')
     .replace(/" +$/, '"')
   const { data } = Papa.parse<string[]>(trimmed, { skipEmptyLines: 'greedy' })
   // 別人的檔案不動:開頭的「'」可能是引號('-ing' 形)

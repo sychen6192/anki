@@ -13,11 +13,25 @@ const WORD = new RegExp(`[\\p{L}\\p{N}]{1,${MAX_BASE}}$`, 'u')
 const NOT_KANA = /[^\u3041-\u3096\u30fc]+/gu
 const toHiragana = (s: string) => s.replace(/[\u30a1-\u30f6]/gu, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60))
 
-/** 這段字唸得成這個讀音嗎:假名要照順序都在讀音裡,漢字的部分是什麼都行(食べ物 ＝ ？べ？) */
+/**
+ * 這段字唸得成這個讀音嗎:假名要照順序都在讀音裡,每一串漢字至少唸一個假名(食べ物 ＝ ？べ？)。
+ * 從頭往後找一遍就好 —— 中間的假名越早對上,留給後面的越多。不用正規表示式:差一點才對上時它會每一種切法都試過,
+ * 別人分享的牌組裡放一個很長的讀音,打開的人就整個卡死
+ */
 function fits(word: string, reading: string): boolean {
+  const spoken = toHiragana(reading)
   // ヶ、ヵ 唸 か、が、こ(三ヶ月),當成漢字
-  const pattern = toHiragana(word.replace(/[ヶヵ]/gu, '々')).replace(NOT_KANA, '.+')
-  return new RegExp(`^${pattern}$`, 'u').test(toHiragana(reading))
+  const [first, ...middle] = toHiragana(word.replace(/[ヶヵ]/gu, '々')).split(NOT_KANA)
+  const last = middle.pop()
+  if (last === undefined) return spoken === first
+  if (!spoken.startsWith(first)) return false
+  let end = first.length
+  for (const kana of middle) {
+    const i = spoken.indexOf(kana, end + 1)
+    if (i === -1) return false
+    end = i + kana.length
+  }
+  return spoken.endsWith(last) && spoken.length - last.length > end
 }
 
 /** [讀音] 標的是前面哪幾個字;看不出來回空字串(原樣留著,可能只是一般的括號) */

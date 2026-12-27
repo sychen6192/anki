@@ -236,6 +236,12 @@ describe('parseCsv:Excel 留下的空白列', () => {
     expect(parseCsv('單字,意思\n犬,狗\n,,\n  \n , \n猫,貓\n,,\n')).toEqual([['單字', '意思'], ['犬', '狗'], ['猫', '貓']])
   })
 
+  it('表格中間夾著幾萬列空白(在很下面打過一個字):不會卡住', () => {
+    const start = performance.now()
+    expect(parseCsv(`單字\t意思\r\n犬\t狗\r\n${'\t\r\n'.repeat(20_000)}猫\t貓\r\n\t\r\n`)).toEqual([['單字', '意思'], ['犬', '狗'], ['猫', '貓']])
+    expect(performance.now() - start).toBeLessThan(2000)
+  }, 60_000)
+
   it('開頭好幾列空白、開頭引號前的空格、結尾引號後的空格:照樣解得對', () => {
     const tsv = '\n'.repeat(12) + '\t\t\n' + '單字\t讀音\t意思\n犬\tいぬ\t狗\n'
     const rows = parseCsv(tsv)

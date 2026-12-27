@@ -54,6 +54,9 @@ describe('例句的漢字標假名', () => {
     expect(stripRuby(`${long}[かん]`)).toBe(long)
     expect(stripRuby('食べ物[たべもの]'.repeat(2500))).toBe('食べ物'.repeat(2500))
     expect(stripRuby(`${'漢か'.repeat(10_000)}[の]`)).toContain('[の]')
+    // 差一個字就對上:用正規表示式比的話,要試過每一種切法才知道不行 —— 分享的牌組裡放一個這種字,打開的人就卡死了
+    const almost = `${'漢か'.repeat(10)}[${'か'.repeat(20_000)}き]`
+    expect(stripRuby(almost)).toBe(almost)
     expect(performance.now() - start).toBeLessThan(1500)
   })
 })
