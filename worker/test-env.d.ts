@@ -10,5 +10,6 @@ declare module 'cloudflare:test' {
     SHARE_CREATE_LIMITER: RateLimit
     SHARE_READ_LIMITER: RateLimit
     ACCENT_LIMITER: RateLimit
+    REMINDER_LIMITER: RateLimit
   }
 }

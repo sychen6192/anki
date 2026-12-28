@@ -2,16 +2,17 @@ import { useState, type CSSProperties } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/db'
 import { sortDecks } from '../lib/deckOrder'
-import { State } from '../lib/fsrs'
+import { cardOverview, LEECH_LAPSES, leeches, reviewLogsOf, reviewStats, reviewStatsOf, type Leech } from '../db/queries'
 import { startOfToday } from '../lib/queue'
+import { dailyAverage } from '../lib/stats'
 import { useNow } from '../lib/useNow'
-import { lastNDays, streakDays, trueRetention } from '../lib/stats'
+import { readLocal, writeLocal } from '../lib/localStore'
 import { getFsrsSettings } from '../lib/fsrsSettings'
 import { MIN_REVIEWS_TO_OPTIMIZE } from '../lib/fsrsOptimizer'
 import { Loading } from '../components/Loading'
 import { DayBars, Donut } from '../components/Charts'
-import { ChartIcon } from '../components/icons'
-import { PageHeader } from '../components/PageHeader'
+import { ChartIcon, ChevronRightIcon } from '../components/icons'
+import { PageHeader, type BackTarget } from '../components/PageHeader'
 import { Link } from 'react-router-dom'
 import './stats.css'
 
@@ -20,11 +21,11 @@ const MIN_TONE_SAMPLE = 30
 
 /** 熱力圖顏色:單一色相由淺到深(0 張另外用底色)。
  * 最淺一級從 30% 提到 40%:30% 跟沒複習的灰格只差 1.30:1(深色)、1.34:1(淺色),螢幕調暗就分不出來;
- * 現在相鄰兩級在兩種主題都至少 1.35:1 */
-function heatColor(count: number): string {
-  if (count === 0) return 'var(--fill)'
-  const pct = count < 5 ? 40 : count < 15 ? 62 : count < 30 ? 82 : 100
-  return `color-mix(in srgb, var(--accent) ${pct}%, var(--surface))`
+ * 現在相鄰兩級在兩種主題都至少 1.35:1。
+ * 用透明度疊在卡片的底色上,不用 color-mix(iOS 16.2 才有):認不得的瀏覽器整張圖會是空的 */
+function heatStyle(count: number): CSSProperties {
+  if (count === 0) return { background: 'var(--fill)' }
+  return { background: 'var(--accent)', opacity: count < 5 ? 0.4 : count < 15 ? 0.62 : count < 30 ? 0.82 : 1 }
 }
 const HEAT_WEEKS = 17
 
@@ -34,38 +35,19 @@ function showLatestWeek(el: HTMLDivElement | null) {
   if (el) el.scrollLeft = el.scrollWidth
 }
 
-// 上次看的牌組:只存在這台裝置,隱私模式讀寫會丟錯就當作沒有
+// 上次看的牌組:只存在這台裝置
 const DECK_FILTER_KEY = 'stats-deck'
-function readDeckFilter(): string {
-  try {
-    return localStorage.getItem(DECK_FILTER_KEY) ?? 'all'
-  } catch {
-    return 'all'
-  }
-}
-function writeDeckFilter(id: string): void {
-  try {
-    localStorage.setItem(DECK_FILTER_KEY, id)
-  } catch {
-    // 存不起來就只在這次有效
-  }
-}
 
-const DAY = 86400_000
+/** 常忘的字最多列幾個、一開始先列幾個 */
+const HARD_WORDS = 20
+const HARD_WORDS_FIRST = 5
+
+/** 長條圖:過去與未來各畫幾天 */
+const BAR_DAYS = 30
 // 圖表顏色走設計 token,深色模式才有對應的變體
 const C_REVIEWS = 'var(--chart-reviews)'
 const C_DUE = 'var(--chart-due)'
 const DIST_COLORS = ['var(--c-new)', 'var(--c-learn)', 'var(--c-due-count)']
-
-/** 把資料一次分桶,不要每天各掃一遍全部紀錄(30 天 × 全部紀錄) */
-function bucketByDay(timestamps: number[], firstDayStart: number, days: number): number[] {
-  const counts = new Array<number>(days).fill(0)
-  for (const ts of timestamps) {
-    const i = Math.floor((ts - firstDayStart) / DAY)
-    if (i >= 0 && i < days) counts[i] += 1
-  }
-  return counts
-}
 
 const TODAY = '今天'
 function dayLabel(ts: number, today: number): string {
@@ -73,20 +55,85 @@ function dayLabel(ts: number, today: number): string {
   const d = new Date(ts)
   return `${d.getMonth() + 1}/${d.getDate()}`
 }
+/** 往後第 n 天的起點(用日期加,日光節約那天也對) */
+function addDays(start: number, n: number): number {
+  const d = new Date(start)
+  d.setDate(d.getDate() + n)
+  return d.getTime()
+}
 /** 句子裡的日期:數字前後空一格,「今天」不用 */
 const inSentence = (day: string) => (day === TODAY ? day : ` ${day} `)
 
+/** 改完一個字回到這一頁,接著改下一個 */
+const BACK: BackTarget = { to: '/stats', label: '統計' }
+
+/**
+ * 常忘的字。只列出來沒有用,要說接下來做什麼:硬背通常背不起來,換個記法才有效 —— 點進去就是那個字的編輯畫面。
+ * 沒有常忘的字就不佔位置
+ */
+function HardWords({ words }: { words: Leech[] }) {
+  const [all, setAll] = useState(false)
+  if (words.length === 0) return null
+  const rest = words.length - HARD_WORDS_FIRST
+  return (
+    <section className="stat-card card">
+      <div className="stat-card-head"><h2>常忘的字</h2><span className="stat-card-note">忘過 {LEECH_LAPSES} 次以上</span></div>
+      <p className="chart-summary">一直忘的字，換個記法比多背幾次有用：點開來補一句例句，或把意思改成自己好記的說法。</p>
+      <ul className="hard-words">
+        {(all ? words : words.slice(0, HARD_WORDS_FIRST)).map(({ note, lapses }) => (
+          <li key={note.id}>
+            <Link className="row" to={`/deck/${note.deck_id}?note=${note.id}`} state={{ back: BACK }}>
+              <span className="row-main">
+                <span className="hard-word">
+                  <span lang="ja">{note.expression}</span>
+                  {note.reading !== '' && note.reading !== note.expression && <small lang="ja">{note.reading}</small>}
+                </span>
+                <span className="row-subtitle">{note.meaning}</span>
+              </span>
+              <span className="row-value">忘了 {lapses} 次</span>
+              <span className="row-chevron"><ChevronRightIcon /></span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+      {!all && rest > 0 && <button type="button" className="btn plain hard-more" onClick={() => setAll(true)}>再看 {rest} 個</button>}
+    </section>
+  )
+}
+
 export default function StatsPage() {
-  const allLogs = useLiveQuery(() => db.review_logs.toArray(), [])
-  const allCards = useLiveQuery(() => db.cards.toArray(), [])
   const decks = useLiveQuery(async () => sortDecks(await db.decks.filter((d) => !d.deleted).toArray()), [])
   const fsrsSettings = useLiveQuery(() => getFsrsSettings(), [])
-  const [deckFilter, setDeckFilter] = useState(readDeckFilter)
+  const [deckFilter, setDeckFilter] = useState(() => readLocal(DECK_FILTER_KEY) ?? 'all')
   const now = useNow()
-  if (!allLogs || !allCards || !decks || !fsrsSettings) return <Loading />
+  const today = startOfToday(now)
+  // 記住的牌組已經刪了(可能是別台刪的),或只剩一副、篩選選單不出現時,一律看全部:
+  // 不然畫面停在某副牌組、卻沒有選單可以換回來
+  const activeDeck = decks !== undefined && decks.length > 1 && decks.some((d) => d.id === deckFilter) ? deckFilter : 'all'
+  // 數字帶著是哪副牌組的:換篩選的那一下,新的還沒算好,先留著舊的(版面不會閃一下空白)
+  const stats = useLiveQuery(async () => {
+    if (decks === undefined) return undefined
+    const deckIds = activeDeck === 'all' ? decks.map((d) => d.id) : [activeDeck]
+    const [reviews, cards, everReviewed, hard] = await Promise.all([
+      activeDeck === 'all'
+        ? reviewStats(today, HEAT_WEEKS * 7)
+        : reviewLogsOf(activeDeck).then((logs) => reviewStatsOf(logs, today, HEAT_WEEKS * 7)),
+      cardOverview(deckIds, today, BAR_DAYS),
+      db.review_logs.count(),
+      leeches(deckIds, HARD_WORDS),
+    ])
+    return { reviews, cards, everReviewed, hard }
+  }, [decks, activeDeck, today])
+  if (!decks || !fsrsSettings || !stats) return <Loading />
+  const { reviews, cards, everReviewed, hard } = stats
+
+  // 已會 / 先不學的卡不在排程裡:狀態分布與到期預測都不算,另外報數量
+  const parked = { known: cards.known, paused: cards.paused }
+  const inSchedule = cards.news + cards.learning + cards.review
+  const inDeck = inSchedule + parked.known + parked.paused
 
   // 第一次用:一頁的 0 和空圖表沒有用,直接說下一步
-  if (allLogs.length === 0 && allCards.every((c) => c.deleted)) {
+  if (everReviewed === 0 && inDeck === 0 && activeDeck === 'all') {
     return (
       <>
         <PageHeader title="統計" />
@@ -102,74 +149,44 @@ export default function StatsPage() {
     )
   }
 
-  // 記住的牌組已經刪了(可能是別台刪的),或只剩一副、篩選選單不出現時,一律看全部:
-  // 不然畫面停在某副牌組、卻沒有選單可以換回來
-  const activeDeck = decks.length > 1 && decks.some((d) => d.id === deckFilter) ? deckFilter : 'all'
+  const past = reviews.days.slice(-BAR_DAYS).map((d) => ({ day: dayLabel(d.start, today), count: d.count }))
+  const pastCounts = past.map((d) => d.count)
 
-  // 篩某副牌組:卡片直接看 deck_id;複習紀錄沒有 deck_id,經 card_id 查
-  // (對照表含已刪卡片,舊紀錄才不會因為卡片刪了就歸不了戶)
-  const cardDeck = new Map(allCards.map((c) => [c.id, c.deck_id]))
-  const logs = activeDeck === 'all'
-    ? allLogs
-    : allLogs.filter((l) => cardDeck.get(l.card_id) === activeDeck)
-  const inDeck = allCards.filter((c) => !c.deleted && (activeDeck === 'all' || c.deck_id === activeDeck))
-  // 已會 / 先不學的卡不在排程裡:狀態分布與到期預測都不算,另外報數量
-  const cards = inDeck.filter((c) => !c.suspended)
-  const parked = { known: 0, paused: 0 }
-  for (const c of inDeck) {
-    if (c.suspended === 2) parked.known += 1
-    else if (c.suspended === 1) parked.paused += 1
-  }
+  // 已逾期的卡一律算在今天
+  const scheduled = cards.learning + cards.review
+  const forecastCounts = cards.forecast
+  const forecast = forecastCounts.map((count, i) => ({ day: dayLabel(addDays(today, i), today), count }))
+  const { overdue } = cards
 
-  const today = startOfToday(now)
-
-  const pastStart = today - 29 * DAY
-  const pastCounts = bucketByDay(logs.map((l) => l.reviewed_at), pastStart, 30)
-  const past = pastCounts.map((count, i) => ({ day: dayLabel(pastStart + i * DAY, today), count }))
-
-  // 已逾期的卡一律算在今天(把 due 夾到今天以後再分桶)
-  const scheduled = cards.filter((c) => c.state !== State.New)
-  const forecastCounts = bucketByDay(scheduled.map((c) => Math.max(c.due, today)), today, 30)
-  const forecast = forecastCounts.map((count, i) => ({ day: dayLabel(today + i * DAY, today), count }))
-  const overdue = scheduled.filter((c) => c.due < today).length
-
-  let news = 0, learning = 0, review = 0
-  for (const c of cards) {
-    if (c.state === State.New) news += 1
-    else if (c.state === State.Learning || c.state === State.Relearning) learning += 1
-    else if (c.state === State.Review) review += 1
-  }
   const dist = [
-    { name: '新卡', value: news, color: DIST_COLORS[0] },
-    { name: '學習中', value: learning, color: DIST_COLORS[1] },
-    { name: '已學過', value: review, color: DIST_COLORS[2] },
+    { name: '新卡', value: cards.news, color: DIST_COLORS[0] },
+    { name: '學習中', value: cards.learning, color: DIST_COLORS[1] },
+    { name: '已學過', value: cards.review, color: DIST_COLORS[2] },
   ]
 
-  // 真實保持率:三個區間各算一次;篩牌組時 logs 已經是該牌組的
-  const retentionAll = trueRetention(logs)
+  // 真實保持率:三個區間各算一次;篩牌組時已經是該牌組的
+  const retentionAll = reviews.retention.all
   const retention = [
-    ['7 天', trueRetention(logs, today - 6 * DAY)],
-    ['30 天', trueRetention(logs, today - 29 * DAY)],
+    ['7 天', reviews.retention.week],
+    ['30 天', reviews.retention.month],
     ['全部', retentionAll],
   ] as const
   const pct = (r: { passed: number; total: number }) =>
     r.total === 0 ? '—' : `${Math.round((r.passed / r.total) * 100)}%`
   const targetPct = Math.round(fsrsSettings.desired_retention * 100)
 
-  const stamps = logs.map((l) => l.reviewed_at)
-  const todayCount = stamps.filter((ts) => ts >= today).length
-  const streak = streakDays(stamps, today)
-  const heatDays = lastNDays(stamps, today, HEAT_WEEKS * 7)
+  const heatDays = reviews.days
   // 讓格子照星期對齊:第一天不是週日就先塞空格,再切成一週一欄
   const heatPad = new Date(heatDays[0].start).getDay()
   const cells: ({ start: number; count: number } | null)[] =
     [...Array<null>(heatPad).fill(null), ...heatDays]
   const weeks: (typeof cells)[] = []
   for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7))
-  // 每欄第一天所在的月份,和前一欄不同才標(第一欄一定標)
-  const monthOf = (w: (typeof cells)) => {
-    const first = w.find((d) => d !== null)
-    return first === undefined ? -1 : new Date(first.start).getMonth()
+  // 每欄第一天所在的月份,和前一欄不同才標。第一欄要是下一欄就換月了就不標,不然「8月9月」擠在一起
+  const monthOf = (w: (typeof cells)) => new Date(w.find((d) => d !== null)!.start).getMonth()
+  const monthLabel = (i: number): string => {
+    const m = monthOf(weeks[i])
+    return (i === 0 ? m === monthOf(weeks[1]) : m !== monthOf(weeks[i - 1])) ? `${m + 1}月` : ''
   }
 
   // 次數太少時的百分比跳動很大(答對 2 次就是 100%):不標偏高偏低、不給調整建議
@@ -180,12 +197,13 @@ export default function StatsPage() {
   }
   const overallTone = retentionTone(retentionAll)
   // 最佳化用的是全部的複習紀錄(設定頁也是數全部):只看篩選的這副牌組,會叫人等一個其實已經能按的按鈕
-  const canOptimize = allLogs.length >= MIN_REVIEWS_TO_OPTIMIZE
+  const canOptimize = everReviewed >= MIN_REVIEWS_TO_OPTIMIZE
 
   // 圖表的文字摘要:讀螢幕拿得到數字,手機上也不必一格一格點
   const heatTotal = heatDays.reduce((a, d) => a + d.count, 0)
   const heatActive = heatDays.filter((d) => d.count > 0).length
   const pastTotal = pastCounts.reduce((a, b) => a + b, 0)
+  const pastAverage = dailyAverage(reviews.days.map((d) => d.count), BAR_DAYS, reviews.total)
   const pastMax = Math.max(...pastCounts)
   const pastMaxDay = past[pastCounts.indexOf(pastMax)]?.day
   const week = forecastCounts.slice(0, 7).reduce((a, b) => a + b, 0)
@@ -198,7 +216,7 @@ export default function StatsPage() {
       {decks.length > 1 && (
         <div className="stats-filter">
           <select aria-label="篩選牌組" value={activeDeck}
-            onChange={(e) => { setDeckFilter(e.target.value); writeDeckFilter(e.target.value) }}>
+            onChange={(e) => { setDeckFilter(e.target.value); writeLocal(DECK_FILTER_KEY, e.target.value) }}>
             <option value="all">全部牌組</option>
             {decks.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
           </select>
@@ -206,9 +224,9 @@ export default function StatsPage() {
       )}
 
       <div className="stat-grid">
-        <div className="stat card"><b>{todayCount}</b><span>今天複習</span></div>
-        <div className="stat card"><b>{streak}</b><span>連續天數</span></div>
-        <div className="stat card"><b>{logs.length}</b><span>累計複習</span></div>
+        <div className="stat card"><b>{reviews.today}</b><span>今天複習</span></div>
+        <div className="stat card"><b>{reviews.streak}</b><span>連續天數</span></div>
+        <div className="stat card"><b>{reviews.total}</b><span>累計複習</span></div>
       </div>
 
       <section className="stat-card card">
@@ -246,6 +264,8 @@ export default function StatsPage() {
         )}
       </section>
 
+      <HardWords key={activeDeck} words={hard} />
+
       <section className="stat-card card heat-card">
         <div className="stat-card-head"><h2>每天複習量</h2><span className="stat-card-note">最近 {HEAT_WEEKS} 週</span></div>
         {/* 摘要直接顯示(和底下兩張長條圖一樣),格子本身就不用再給讀螢幕唸一次 */}
@@ -257,23 +277,20 @@ export default function StatsPage() {
             style={{ '--weeks': weeks.length } as CSSProperties}>
             {weeks.map((w, i) => (
               <div className="heat-week" key={i}>
-                <span className="heat-month">
-                  {(i === 0 || monthOf(w) !== monthOf(weeks[i - 1])) && monthOf(w) >= 0
-                    ? `${monthOf(w) + 1}月` : ''}
-                </span>
+                <span className="heat-month">{monthLabel(i)}</span>
                 {w.map((d, j) => d === null
                   ? <span key={j} className="heat-cell pad" />
                   : (
-                    <span key={j} className="heat-cell" style={{ background: heatColor(d.count) }}
+                    <span key={j} className="heat-cell" style={heatStyle(d.count)}
                       title={`${new Date(d.start).getMonth() + 1}/${new Date(d.start).getDate()} · ${d.count} 次`} />
                   ))}
               </div>
             ))}
           </div>
-          {logs.length > 0 && (
+          {reviews.total > 0 && (
             <div className="heat-legend" aria-hidden="true">
               0 次
-              {[0, 3, 8, 20, 40].map((n) => <span key={n} className="heat-cell" style={{ background: heatColor(n) }} />)}
+              {[0, 3, 8, 20, 40].map((n) => <span key={n} className="heat-cell" style={heatStyle(n)} />)}
               30 次以上
             </div>
           )}
@@ -282,11 +299,11 @@ export default function StatsPage() {
 
       <section className="stat-card card">
         <div className="stat-card-head"><h2>過去 30 天</h2><span className="stat-card-note">複習次數</span></div>
-        {logs.length === 0 ? (
+        {reviews.total === 0 ? (
           <p className="stat-empty">還沒有複習紀錄。完成第一次複習之後就會出現。</p>
         ) : (
           <>
-          <p className="chart-summary">共 {pastTotal} 次，平均每天 {Math.round(pastTotal / 30)} 次
+          <p className="chart-summary">共 {pastTotal} 次，平均每天{pastAverage > 0 && pastAverage < 0.5 ? '不到 1' : ` ${Math.round(pastAverage)}`} 次
             {pastMax > 0 && pastMaxDay !== undefined && `，最多是${inSentence(pastMaxDay)}的 ${pastMax} 次`}</p>
           <DayBars data={past} color={C_REVIEWS} unit="次" label="過去 30 天每天的複習次數" today="end" />
           </>
@@ -295,7 +312,7 @@ export default function StatsPage() {
 
       <section className="stat-card card">
         <div className="stat-card-head"><h2>未來 30 天</h2><span className="stat-card-note">到期張數</span></div>
-        {scheduled.length === 0 ? (
+        {scheduled === 0 ? (
           <p className="stat-empty">還沒有排程的卡片。新卡複習過一次之後就會排進來。</p>
         ) : (
           <>
@@ -310,9 +327,9 @@ export default function StatsPage() {
 
       <section className="stat-card card">
         <div className="stat-card-head"><h2>卡片狀態</h2></div>
-        {inDeck.length === 0 ? (
+        {inDeck === 0 ? (
           <p className="stat-empty">還沒有卡片。到「牌組」右上角的「＋」新增或匯入。</p>
-        ) : cards.length === 0 ? (
+        ) : inSchedule === 0 ? (
           <p className="stat-empty">每張卡都標成已經會了或先不學了。</p>
         ) : (
           <div className="state-dist">

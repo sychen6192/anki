@@ -106,6 +106,15 @@ describe('/api/sync', () => {
     expect(out.decks[0].deleted).toBe(1)
   })
 
+  it('資料庫從備份還原過的話,每次 pull 都帶上還原的時間;沒有就不帶', async () => {
+    await push({ ...empty, decks: [deck()] })
+    expect(await pull()).not.toHaveProperty('restored_at')
+    await env.DB.prepare("INSERT INTO meta (key, value) VALUES ('restored_at', 1790000000)").run() // 見 scripts/restore-db.mjs
+    const out = await pull()
+    expect(out).toMatchObject({ restored_at: 1790000000, decks: [{ id: 'd1' }] })
+    expect((await pull(out.seq)).restored_at).toBe(1790000000)
+  })
+
   it('since 不是數字時回傳 400', async () => {
     const res = await app.request('/api/sync?since=abc', {}, env)
     expect(res.status).toBe(400)
@@ -124,6 +133,82 @@ describe('/api/sync', () => {
     expect(out.notes).toHaveLength(60)
     expect(new Set(out.decks.map((d: { id: string }) => d.id)).size).toBe(60)
     expect(new Set(out.notes.map((n: { id: string }) => n.id)).size).toBe(60)
+  })
+
+  it('分好幾批寫:每一列的 server_seq 都不同、照推的順序一個一個變大,計數器停在最後一號', async () => {
+    const seqs = async () => (await env.DB.prepare('SELECT id, server_seq AS seq FROM decks ORDER BY server_seq').all<{ id: string; seq: number }>()).results
+    const ids = Array.from({ length: 250 }, (_, i) => `d${i}`)
+    await push({ ...empty, decks: ids.map((id) => deck({ id })) })
+    expect(await seqs()).toEqual(ids.map((id, i) => ({ id, seq: i + 1 })))
+    // 沒寫進去的(比較舊)也佔一號,寫進去的排到最後面
+    await push({ ...empty, decks: [deck({ id: 'd3', updated_at: 2000 }), deck({ id: 'd4', updated_at: 1 }), deck({ id: 'd5', updated_at: 2000 })] })
+    expect((await seqs()).slice(-2)).toEqual([{ id: 'd3', seq: 251 }, { id: 'd5', seq: 253 }])
+    expect((await pull(0)).seq).toBe(253)
+  })
+
+  it('寫入照列數收費(索引也算):複習一張 = 卡片改一次、紀錄加一筆,不超過 6 列', async () => {
+    let written = 0
+    const DB = {
+      prepare: env.DB.prepare.bind(env.DB),
+      batch: async (statements: D1PreparedStatement[]) => {
+        const out = await env.DB.batch(statements)
+        for (const r of out) written += r.meta.rows_written ?? 0
+        return out
+      },
+    }
+    const send = async (body: object) => {
+      written = 0
+      const res = await app.request('/api/sync', {
+        method: 'POST', body: JSON.stringify({ ...empty, ...body }), headers: { 'content-type': 'application/json', 'x-sync-space': SPACE },
+      }, { ...env, DB } as unknown as typeof env)
+      expect(res.status).toBe(200)
+      return written
+    }
+    const ids = Array.from({ length: 50 }, (_, i) => i)
+    const card = (i: number, t: number) => ({
+      id: `c${i}`, note_id: `n${i}`, deck_id: 'd1', direction: 'forward', due: t, stability: 1, difficulty: 5, elapsed_days: 0, scheduled_days: 1,
+      learning_steps: 0, reps: t, lapses: 0, state: 2, last_review: t, suspended: 0, updated_at: t, deleted: 0,
+    })
+    const log = (i: number) => ({
+      id: `l${i}`, card_id: `c${i}`, rating: 3, state: 2, due: 1, stability: 1, difficulty: 5, elapsed_days: 0, last_elapsed_days: 0,
+      scheduled_days: 0, reviewed_at: 2,
+    })
+    expect(await send({ cards: ids.map((i) => card(i, 1)) }) / ids.length).toBeLessThanOrEqual(3.1)
+    expect(await send({ cards: ids.map((i) => card(i, 2)), review_logs: ids.map(log) }) / ids.length).toBeLessThanOrEqual(6.1)
+  })
+
+  it('字搬到別副、舊牌組刪掉,一次推很多列:別台在寫到一半時來拉,不會看到牌組刪了、字還在裡面', async () => {
+    const note = (i: number, over: object = {}) => ({
+      id: `n${i}`, deck_id: 'old', expression: `字${i}`, reading: '', meaning: '意思', accent: '', example: '',
+      reversed: 0, updated_at: 1000, deleted: 0, ...over,
+    })
+    const words = Array.from({ length: 150 }, (_, i) => i)
+    await push({ ...empty, decks: [deck({ id: 'old' })], notes: words.map((i) => note(i)) })
+    const seen: any[] = []
+    const DB = {
+      prepare: env.DB.prepare.bind(env.DB),
+      batch: async (statements: D1PreparedStatement[]) => {
+        const out = await env.DB.batch(statements)
+        seen.push(await pull(0))
+        return out
+      },
+    }
+    await app.request('/api/sync', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-sync-space': SPACE },
+      body: JSON.stringify({
+        ...empty, decks: [deck({ id: 'old', updated_at: 3000, deleted: 2 }), deck({ id: 'new', updated_at: 2000 })],
+        notes: words.map((i) => note(i, { deck_id: 'new', updated_at: 2000 })),
+      }),
+    }, { ...env, DB } as unknown as typeof env)
+    const views = seen.map((p) => ({
+      gone: p.decks.find((d: { id: string }) => d.id === 'old').deleted !== 0,
+      left: p.notes.filter((n: { deck_id: string }) => n.deck_id === 'old').length,
+      lost: p.notes.filter((n: { deck_id: string }) => !p.decks.some((d: { id: string }) => d.id === n.deck_id)).length,
+    }))
+    expect(views.some((v) => v.left > 0 && v.left < 150)).toBe(true) // 真的有看到搬到一半的樣子
+    expect(views.filter((v) => v.gone && v.left > 0)).toEqual([])
+    expect(views.filter((v) => v.lost > 0)).toEqual([])
+    expect(views.at(-1)).toEqual({ gone: true, left: 0, lost: 0 })
   })
 
   it('note 的 accent 會 round-trip;缺 accent 的舊 push 補成空字串', async () => {
@@ -148,6 +233,154 @@ describe('/api/sync', () => {
     const byId = Object.fromEntries(out.cards.map((c: { id: string }) => [c.id, c]))
     expect(byId.c1.suspended).toBe(2)
     expect(byId.c2.suspended).toBe(0)
+  })
+
+  it('note 的 example 會 round-trip;舊 client 推的新列補空字串', async () => {
+    const note = (over: Record<string, unknown>) => ({
+      id: 'n', deck_id: 'd1', expression: '食べる', reading: 'たべる', meaning: '吃', accent: '2',
+      reversed: 0, updated_at: 1000, deleted: 0, ...over,
+    })
+    await push({ ...empty, notes: [note({ id: 'n1', example: '毎朝パンを食べる。\n每天早上吃麵包。' }), note({ id: 'n2' })] })
+    const byId = Object.fromEntries((await pull(0)).notes.map((n: { id: string }) => [n.id, n]))
+    expect(byId.n1.example).toBe('毎朝パンを食べる。\n每天早上吃麵包。')
+    expect(byId.n2.example).toBe('')
+  })
+
+  it('舊 client 改一列時不會洗掉它不認得的欄位(例句、重音、已會)', async () => {
+    const note = {
+      id: 'n1', deck_id: 'd1', expression: '食べる', reading: 'たべる', meaning: '吃', accent: '2', example: '毎朝パンを食べる。',
+      reversed: 0, updated_at: 1000, deleted: 0,
+    }
+    const card = {
+      id: 'c1', note_id: 'n1', deck_id: 'd1', direction: 'forward', due: 1, stability: 1, difficulty: 5,
+      elapsed_days: 0, scheduled_days: 0, learning_steps: 0, reps: 0, lapses: 0, state: 0, last_review: 5,
+      suspended: 2, updated_at: 1000, deleted: 0,
+    }
+    await push({ ...empty, notes: [note], cards: [card] })
+    // 舊版 App:改了意思、評了分,送來的列沒有這幾欄
+    const { accent: _a, example: _e, ...oldNote } = note
+    const { suspended: _s, ...oldCard } = card
+    await push({ ...empty,
+      notes: [{ ...oldNote, meaning: '吃(飯)', updated_at: 2000 }],
+      cards: [{ ...oldCard, reps: 1, last_review: null, updated_at: 2000 }] })
+    const out = await pull(0)
+    expect(out.notes[0]).toEqual({ ...note, meaning: '吃(飯)', updated_at: 2000 })
+    // 有送、只是 null 的照樣寫進去
+    expect(out.cards[0]).toEqual({ ...card, reps: 1, last_review: null, updated_at: 2000 })
+    // 新版 App 把例句清空:有送就照送的
+    await push({ ...empty, notes: [{ ...note, example: '', updated_at: 3000 }] })
+    expect((await pull(0)).notes[0].example).toBe('')
+  })
+
+  describe('分頁拉取(limit)', () => {
+    const log = (i: number) => ({
+      id: `l${i}`, card_id: 'c1', rating: 3, state: 2, due: 1, stability: 1, difficulty: 5,
+      elapsed_days: 0, last_elapsed_days: 0, scheduled_days: 0, reviewed_at: 1000 + i,
+    })
+    const note = (i: number) => ({
+      id: `n${i}`, deck_id: 'd1', expression: `字${i}`, reading: '', meaning: '意思', accent: '', example: '',
+      reversed: 0, updated_at: 1000, deleted: 0,
+    })
+    const page = async (since: number, limit: number | string): Promise<any> => {
+      const res = await app.request(`/api/sync?since=${since}&limit=${limit}`, { headers: { 'x-sync-space': SPACE } }, env)
+      expect(res.status).toBe(200)
+      return res.json()
+    }
+
+    it('一頁一頁接著拉,合起來和一次拿全部一樣,不漏也不重複', async () => {
+      // 三批交錯:每張表的列在共用的計數器上穿插
+      for (let b = 0; b < 3; b++) {
+        await push({ ...empty, decks: [deck({ id: `d${b}` })], notes: [0, 1, 2].map((i) => note(b * 3 + i)),
+          review_logs: [0, 1, 2, 3, 4].map((i) => log(b * 5 + i)) })
+      }
+      const whole = await pull(0)
+      expect(whole.more).toBeUndefined()
+      for (const limit of [1, 2, 4, 7, 100]) {
+        const got = { decks: [] as string[], notes: [] as string[], review_logs: [] as string[] }
+        let since = 0
+        let pages = 0
+        for (;;) {
+          const p = await page(since, limit)
+          pages++
+          for (const t of ['decks', 'notes', 'review_logs'] as const) {
+            expect(p[t].length).toBeLessThanOrEqual(limit)
+            got[t].push(...p[t].map((r: { id: string }) => r.id))
+          }
+          expect(p.seq).toBeGreaterThan(since)
+          since = p.seq
+          if (!p.more) break
+        }
+        for (const t of ['decks', 'notes', 'review_logs'] as const) {
+          expect(got[t]).toEqual(whole[t].map((r: { id: string }) => r.id))
+        }
+        expect(since).toBe(whole.seq)
+        if (limit === 100) expect(pages).toBe(1)
+        if (limit === 1) expect(pages).toBeGreaterThan(10)
+      }
+    })
+
+    it('分頁拉到一半別台又改了前面的列:之後的頁會再拿到新的那份', async () => {
+      await push({ ...empty, notes: [note(0), note(1), note(2)] })
+      const first = await page(0, 1)
+      expect(first.notes.map((n: { id: string }) => n.id)).toEqual(['n0'])
+      expect(first.more).toBe(true)
+      await push({ ...empty, notes: [{ ...note(0), meaning: '改過', updated_at: 5000 }] })
+      const rest = await page(first.seq, 100)
+      expect(rest.more).toBeUndefined()
+      expect(rest.notes.map((n: { id: string; meaning: string }) => [n.id, n.meaning])).toEqual([
+        ['n1', '意思'], ['n2', '意思'], ['n0', '改過'],
+      ])
+    })
+
+    // 表是一張一張讀的:讀到一半別台推了東西,前面讀過的那張沒有、後面的那張有。
+    // 終點照後面的算,前面漏掉的那一列游標已經過了,再也拉不到 —— 只有還在分頁的時候看得出來,所以每一種都試
+    it.each([1, 2, 3, 5, null])('讀到一半別台推了東西進來:一列都不會漏(limit %s)', async (limit) => {
+      const card = (reps: number, updated_at: number) => ({
+        id: 'c1', note_id: 'n0', deck_id: 'd1', direction: 'forward', due: 1, stability: 1, difficulty: 5, elapsed_days: 0,
+        scheduled_days: 0, learning_steps: 0, reps, lapses: 0, state: 0, last_review: null, suspended: 0, updated_at, deleted: 0,
+      })
+      for (const before of ['notes', 'cards', 'review_logs', 'settings']) {
+        for (const t of ['decks', 'notes', 'cards', 'review_logs']) await env.DB.prepare(`DELETE FROM ${t}`).run()
+        const { seq } = await pull(0)
+        await push({ ...empty, decks: [deck()], notes: [note(0)], cards: [card(1, 1000)], review_logs: [log(1), log(2)] })
+        // 讀到 before 這張表的前一刻,別台複習了一張卡、改了一個字
+        let raced = false
+        const DB = {
+          prepare: (sql: string) => {
+            const statement = env.DB.prepare(sql)
+            if (raced || !sql.startsWith(`SELECT * FROM ${before} `)) return statement
+            return { bind: (...args: unknown[]) => ({ all: async () => {
+              raced = true
+              await push({ ...empty, notes: [{ ...note(0), meaning: '改過', updated_at: 5000 }], cards: [card(2, 5000)], review_logs: [log(3), log(4)] })
+              return statement.bind(...args).all()
+            } }) }
+          },
+        }
+        const got = { notes: new Map<string, string>(), cards: new Map<string, number>(), logs: new Set<string>() }
+        let since = seq
+        for (let i = 0; i < 30; i++) {
+          const res = await app.request(`/api/sync?since=${since}${limit === null ? '' : `&limit=${limit}`}`,
+            { headers: { 'x-sync-space': SPACE } }, { ...env, DB } as unknown as typeof env)
+          const p = await res.json<any>()
+          for (const n of p.notes) got.notes.set(n.id, n.meaning)
+          for (const c of p.cards) got.cards.set(c.id, c.reps)
+          for (const l of p.review_logs) got.logs.add(l.id)
+          if (raced && !p.more && p.seq === since) break
+          since = p.seq
+        }
+        expect(raced, before).toBe(true)
+        expect(got.notes, before).toEqual(new Map([['n0', '改過']]))
+        expect(got.cards, before).toEqual(new Map([['c1', 2]]))
+        expect([...got.logs].sort(), before).toEqual(['l1', 'l2', 'l3', 'l4'])
+      }
+    })
+
+    it('limit 不是正整數回 400', async () => {
+      for (const bad of ['0', '-1', '1.5', 'abc', '']) {
+        const res = await app.request(`/api/sync?since=0&limit=${bad}`, { headers: { 'x-sync-space': SPACE } }, env)
+        expect(res.status, bad).toBe(400)
+      }
+    })
   })
 
   // 帶 x-sync-space header 的 push/pull
@@ -231,8 +464,11 @@ describe('/api/sync', () => {
   })
 
   it('settings:以前存的沒前綴的列照樣拉得到', async () => {
-    await env.DB.prepare(`INSERT INTO settings (id, value, updated_at, deleted, namespace, server_seq)
-      VALUES ('fsrs', '舊的', 500, 0, 'legacy', 1)`).run()
+    await env.DB.batch([
+      env.DB.prepare("UPDATE meta SET value = value + 1 WHERE key = 'seq'"),
+      env.DB.prepare(`INSERT INTO settings (id, value, updated_at, deleted, namespace, server_seq)
+        VALUES ('fsrs', '舊的', 500, 0, 'legacy', (SELECT value FROM meta WHERE key = 'seq'))`),
+    ])
     const out = (await pullNs('legacy')).settings
     expect(out).toHaveLength(1)
     expect(out[0]).toMatchObject({ id: 'fsrs', value: '舊的' })

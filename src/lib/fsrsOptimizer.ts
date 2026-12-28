@@ -93,6 +93,9 @@ export function buildTrainingSet(logs: ReviewLogRecord[]): TrainingSet {
   }
 }
 
+/** 這個瀏覽器跑不動(少了多執行緒 wasm 要的東西)時說的話:換個地方跑一次,參數會同步過來 */
+const UNSUPPORTED = '這個瀏覽器跑不動。請在電腦的 Chrome 或 Edge 打開字卡、輸入同一組同步金鑰，在那邊跑一次，算好的參數會同步過來'
+
 /**
  * 在 Web Worker 裡跑 fsrs-browser(fsrs-rs 的 wasm)算參數。
  * 它用多執行緒 wasm,頁面必須是 cross-origin isolated(public/_headers 負責送 COOP/COEP),
@@ -107,13 +110,20 @@ export function optimizeParameters(
       reject(new Error('這個頁面沒有跨來源隔離（可能是更新前的舊版快取），請完全關閉再重新開啟 App'))
       return
     }
+    // 有隔離也不一定有(看瀏覽器的設定與版本):沒有的話 wasm 丟出來的是一句看不懂的英文
+    if (typeof SharedArrayBuffer === 'undefined') {
+      reject(new Error(UNSUPPORTED))
+      return
+    }
     const worker = new Worker(new URL('./fsrsOptimizer.worker.ts', import.meta.url), { type: 'module' })
     let poll: ReturnType<typeof setInterval> | undefined
+    let running = false
     const finish = () => {
       clearInterval(poll)
       worker.terminate()
     }
     worker.onmessage = (e: MessageEvent<OptimizeMessage>) => {
+      running = true
       const m = e.data
       if (m.type === 'progress') {
         const counters = new Uint32Array(m.buffer, m.pointer, 2)
@@ -125,12 +135,14 @@ export function optimizeParameters(
         else reject(new Error(`optimizer 回傳的參數不合法（${Array.isArray(w) ? w.length : '?'} 個）`))
       } else {
         finish()
-        reject(new Error(m.message))
+        reject(new Error(m.type === 'unsupported' ? UNSUPPORTED : m.message))
       }
     }
     worker.onerror = (e) => {
       finish()
-      reject(new Error(e.message || 'optimizer worker 意外中止'))
+      // 還沒開始跑就出錯:有訊息的是看不懂這支程式(Firefox 113 以前不認得 module worker),沒訊息的是沒下載到
+      if (!running) reject(new Error(e.message ? UNSUPPORTED : '沒有下載到最佳化的程式，請連上網路再試一次'))
+      else reject(new Error(e.message || 'optimizer worker 意外中止'))
     }
     const req: OptimizeRequest = { ratings: set.ratings, deltaTs: set.deltaTs, lengths: set.lengths }
     worker.postMessage(req, [set.ratings.buffer, set.deltaTs.buffer, set.lengths.buffer])

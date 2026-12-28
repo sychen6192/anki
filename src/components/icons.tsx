@@ -114,6 +114,16 @@ export function DownloadIcon({ size = 20 }: IconProps) {
   return <Svg size={size}><path d="M12 4v11" {...stroke} /><path d="m7 10 5 5 5-5" {...stroke} /><path d="M5 20h14" {...stroke} /></Svg>
 }
 
+/** 裝到這台裝置:手機裡一個往下的箭頭 */
+export function InstallIcon({ size = 20 }: IconProps) {
+  return (
+    <Svg size={size}>
+      <rect x="6" y="2.5" width="12" height="19" rx="2.5" {...stroke} />
+      <path d="M12 7v7" {...stroke} /><path d="m9 11.5 3 3 3-3" {...stroke} />
+    </Svg>
+  )
+}
+
 /** 上傳 / 匯入檔案 */
 export function UploadIcon({ size = 20 }: IconProps) {
   return <Svg size={size}><path d="M12 15V4" {...stroke} /><path d="m7 9 5-5 5 5" {...stroke} /><path d="M5 20h14" {...stroke} /></Svg>
@@ -262,4 +272,24 @@ export function AlertIcon({ size = 20 }: IconProps) {
       <path d="M12 8v4" {...stroke} /><path d="M12 16h.01" {...stroke} />
     </Svg>
   )
+}
+
+/** 隱私權政策:盾牌(Feather 的 shield) */
+export function ShieldIcon({ size = 20 }: IconProps) {
+  return <Svg size={size}><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" {...stroke} /></Svg>
+}
+
+/** 回報問題:信封(Feather 的 mail) */
+export function MailIcon({ size = 20 }: IconProps) {
+  return (
+    <Svg size={size}>
+      <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" {...stroke} />
+      <path d="m22 6-10 7L2 6" {...stroke} />
+    </Svg>
+  )
+}
+
+/** 開放原始碼授權:角括號(Feather 的 code) */
+export function CodeIcon({ size = 20 }: IconProps) {
+  return <Svg size={size}><path d="m16 18 6-6-6-6" {...stroke} /><path d="m8 6-6 6 6 6" {...stroke} /></Svg>
 }

@@ -1,8 +1,10 @@
 /* ---------- 設定 ---------- */
-.row .segmented { flex: 1; }
 .row-icon.danger { background: var(--danger-tint); color: var(--danger); }
 label.row.accent { color: var(--accent); }
 label.row.disabled { opacity: var(--disabled-opacity); pointer-events: none; }
+/* 提醒的時間:靠右、寬度照內容,藍字表示點得到 */
+.row input.time-input { width: auto; flex: none; text-align: right; color: var(--accent); font-variant-numeric: tabular-nums; }
+.time-input::-webkit-date-and-time-value { text-align: right; }
 /* 同步區的播報區一直掛著、footer 裡也只有它:空的時候 footer 收成 0 高,不在列表底下多留 7px */
 .sync-section > .list-footer:has(> .sync-status:empty) { padding: 0; }
 .footer-status { display: block; margin-top: 6px; color: var(--text); font-weight: 500; }

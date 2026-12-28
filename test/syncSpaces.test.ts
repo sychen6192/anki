@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto'
 import { beforeEach, describe, it, expect, vi, afterEach } from 'vitest'
 import { db } from '../src/db/db'
-import { createDeck, createNote } from '../src/db/repo'
+import { createDeck, createNote, updateNote } from '../src/db/repo'
 import {
   deleteCloudData, dropDeletedLastSpace, fetchSpaceSummary, KEEPALIVE_BUDGET, replaceLegacyKey, MAX_SYNC_WAIT_MS, probeSyncKey, pushBeforeHidden, requestSync, syncNow,
 } from '../src/lib/sync'
@@ -376,12 +376,11 @@ describe('複習時的延遲同步有上限', () => {
   it('一直延後的話,從第一次要求起最多等 MAX_SYNC_WAIT_MS 就同步', async () => {
     await setSyncSpace('aaaa-aaaa-aaaa')
     await createDeck('A')
+    const server = makeSpacesServer()
     let posts = 0
-    const counting = (async (_input: any, init?: any) => {
+    const counting = (async (input: any, init?: any) => {
       if (init?.method === 'POST') posts += 1
-      return new Response(JSON.stringify(
-        init?.method === 'POST' ? { ok: true, skipped: [] } : { decks: [], notes: [], cards: [], review_logs: [], settings: [], seq: 0 },
-      ))
+      return server.fetchFn(input, init)
     }) as typeof fetch
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     try {
@@ -429,6 +428,7 @@ describe('等到上限才推的那一次:最近的複習紀錄先留著', () => 
       await vi.advanceTimersByTimeAsync(12_000) // 補推
       await settle(() => onServer() === 7)
       expect(onServer()).toBe(7)
+      await settle(() => false) // 推完還會拉一次:等它收尾,不然會寫進下一個測試的資料庫
     } finally {
       vi.useRealTimers()
     }
@@ -511,6 +511,19 @@ describe('帶著本機資料合併進空間:同名牌組併成一副', () => {
     const liveCards = (await db.cards.toArray()).filter((c) => !c.deleted)
     expect(liveCards.every((c) => live.some((n) => n.id === c.note_id && n.deck_id === c.deck_id))).toBe(true)
     expect(liveCards).toHaveLength(4)
+  })
+
+  it('兩邊都有的字:只有這台寫了例句就帶過去,空間那筆自己有的不蓋掉', async () => {
+    const remote = await createDeck('範本')
+    const [r1, r2] = await words(remote.id, ['一', '二'])
+    const local = await createDeck('範本')
+    const [l1, l2] = await words(local.id, ['一', '二'])
+    await updateNote(l1.id, { example: '這台的一' })
+    await updateNote(l2.id, { example: '這台的二' })
+    await updateNote(r2.id, { example: '空間的二' })
+    expect(await foldIntoSameNameDecks(new Set([local.id]))).toBe(1)
+    expect(await db.notes.get(r1.id)).toMatchObject({ example: '這台的一', deleted: 0, dirty: 1 })
+    expect(await db.notes.get(r2.id)).toMatchObject({ example: '空間的二', deleted: 0 })
   })
 
   /** 設定頁「一起帶過去（合併）」:先問空間認得哪些牌組,帶著本機資料加入,同步(成功時併同名牌組) */

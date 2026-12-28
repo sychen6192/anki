@@ -27,11 +27,38 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm run test:worker
+      # 只看送到使用者手上的套件(開發工具不算)。提醒就好、不擋部署:漏洞隨時會公布,多半和這次改的東西無關
+      - name: 正式版套件的已知漏洞
+        run: |
+          npm audit --omit=dev || echo "::warning::正式版用到的套件有已知漏洞:跑 npm audit --omit=dev 看是哪些,npm audit fix --omit=dev 更新"
+
+  # 打包好的 App 跑在 wrangler dev 上,用瀏覽器走一遍使用者會走的路(e2e/)
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # 要完整的 Chromium:精簡版(headless shell)不給通知權限,見 e2e/playwright.config.ts
+      - run: npx playwright install --with-deps --no-shell chromium
+      - run: npm run e2e
+      # 失敗時的操作紀錄(畫面、網路、console),下載後用 npx playwright show-trace 打開
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-traces
+          path: node_modules/.e2e
+          include-hidden-files: true
+          retention-days: 7
 
   deploy:
     # 只有 main 會部署;PR 與其他分支跑完 check 就停。手動觸發也只在選 main 時部署
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: check
+    needs: [check, e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # 同時只跑一個部署:後來的排隊等,不中斷跑到一半的(migration 不該被砍在中間)
@@ -61,7 +88,28 @@ jobs:
           cache: npm
       - run: npm ci
       # 先打包:打包失敗就不碰資料庫
-      - run: npm run build
+      - name: 打包
+        env:
+          # 隱私權政策、回報問題、檢舉用的聯絡方式(repository variables,不是 secret);沒設就不顯示,見 README「版本與聯絡方式」
+          VITE_SUPPORT_EMAIL: ${{ vars.SUPPORT_EMAIL }}
+          VITE_OPERATOR_NAME: ${{ vars.OPERATOR_NAME }}
+          # 首頁最上面的公告,平常不設
+          VITE_NOTICE: ${{ vars.NOTICE }}
+          # 使用者裝置上的錯誤只有「哪個檔案:哪一行」,靠對照表找回原始碼(scripts/trace.mjs)。public/.assetsignore 不讓它傳上網站
+          SOURCEMAPS: '1'
+        run: |
+          if [ -z "$VITE_SUPPORT_EMAIL" ]; then
+            echo "::warning::還沒設定 repository variable SUPPORT_EMAIL:隱私權政策不會有聯絡方式,App 裡也沒有「回報問題」"
+          fi
+          npm run build
+      - name: 留下這一版的原始碼對照表
+        uses: actions/upload-artifact@v7
+        # 存不了也照樣上線
+        continue-on-error: true
+        with:
+          name: sourcemaps
+          path: dist/assets/*.map
+          retention-days: 90
       # 再套 migration,最後才換上新版:新版程式碼會用到新表新欄位,schema 必須先到位。
       # 這段時間是舊版跑在新 schema 上,所以 migration 只能做加法(見 README)。
       # CI 裡 wrangler 的「資料庫可能暫停服務,繼續?」會自動回答 yes

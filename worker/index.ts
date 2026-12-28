@@ -1,15 +1,20 @@
 import { Hono, type Context, type MiddlewareHandler } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import type {
   CardRecord, ConflictTable, DeckRecord, NoteRecord, ReviewLogRecord, SettingRecord, SyncPush, SyncPullResponse,
   SyncPushResponse,
 } from '../shared/types'
 import { isStandardSyncKey } from '../shared/syncKey'
-import { MAX_FIELD_CHARS } from '../shared/limits'
+import { MAX_FIELD_CHARS, SHARE_DAYS } from '../shared/limits'
 import { derivedId } from '../shared/derivedId'
+import { secondsToNextDay, spendUpload } from './budget'
+import { cleanup } from './cleanup'
+import { parseReminder, pushPublicKey, removeReminder, saveReminder, sendReminders } from './reminders'
 
 /** 限流器(wrangler.jsonc 的 ratelimits)。每一種的次數與時間窗不同,所以各自一個綁定 */
 type LimiterName =
   | 'SYNC_LIMITER' | 'SUMMARY_LIMITER' | 'LEGACY_KEY_LIMITER' | 'SHARE_CREATE_LIMITER' | 'SHARE_READ_LIMITER' | 'ACCENT_LIMITER'
+  | 'REMINDER_LIMITER' | 'ERROR_LIMITER'
 
 export type Env = {
   DB: D1Database
@@ -42,9 +47,18 @@ app.onError((err, c) => {
 app.use('/api/*', async (c, next) => {
   await next()
   c.header('Cache-Control', 'no-store')
+  // 回應裡有使用者輸入的文字(分享的牌組):直接在瀏覽器打開也只當資料看。頁面的標頭在 public/_headers
+  c.header('X-Content-Type-Options', 'nosniff')
+  c.header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'")
 })
 
-app.get('/api/health', (c) => c.json({ ok: true }))
+/**
+ * 一個請求的內容最大多少。最大的是推送:客戶端每批最多 200 列、約 1 MB(見 src/lib/sync.ts 的 PUSH_CHUNK_*),留好幾倍的餘裕。
+ * 讀到上限就停,沒帶 Content-Length(分塊傳送)的也擋得住 —— 不然一個請求可以有 100 MB,把 Worker 的記憶體用光
+ */
+const MAX_BODY_BYTES = 4_000_000
+const tooLarge = (c: Context): Response => c.json({ error: 'payload too large' }, 413)
+app.use('/api/*', bodyLimit({ maxSize: MAX_BODY_BYTES, onError: tooLarge }))
 
 // ---------- 限流 ----------
 // API 不用登入,誰都能打:沒有限流的話,一支腳本就能猜金鑰、把 D1 灌爆(帳單)、拿分享當免費的檔案空間。
@@ -69,16 +83,22 @@ export function rateLimitKey(ip: string): string {
 }
 
 /**
- * 這個請求超過額度了嗎。沒有綁定、拿不到來源 IP(worker 測試)或來源是本機時不限:
+ * 這個請求算在哪個來源的額度裡。拿不到來源 IP(worker 測試)或來源是本機時回 null,不限:
  * 線上一定有 cf-connecting-ip,也不會是 127.0.0.1;wrangler dev 會模擬限流器、把所有本機請求都算成 127.0.0.1,
- * 不跳過的話,本機測試一分鐘輸入金鑰超過 20 次就被擋。限流器自己出錯也放行:它壞掉不該連同步一起擋掉。
+ * 不跳過的話,本機測試一分鐘輸入金鑰超過 20 次就被擋。
  */
+function sourceOf(c: AppContext): string | null {
+  const ip = c.req.header('cf-connecting-ip')
+  return ip === undefined || ip === '' || ip === '127.0.0.1' || ip === '::1' ? null : rateLimitKey(ip)
+}
+
+/** 這個請求超過額度了嗎。限流器自己出錯就放行:它壞掉不該連同步一起擋掉 */
 async function overLimit(c: AppContext, name: LimiterName): Promise<boolean> {
   const limiter = c.env[name]
-  const ip = c.req.header('cf-connecting-ip')
-  if (limiter === undefined || ip === undefined || ip === '' || ip === '127.0.0.1' || ip === '::1') return false
+  const who = sourceOf(c)
+  if (limiter === undefined || who === null) return false
   try {
-    return !(await limiter.limit({ key: rateLimitKey(ip) })).success
+    return !(await limiter.limit({ key: who })).success
   } catch (err) {
     console.error(JSON.stringify({ level: 'error', path: c.req.path, message: `rate limiter: ${String(err)}` }))
     return false
@@ -94,9 +114,59 @@ const limit = (name: LimiterName, retryAfterSec: number): MiddlewareHandler<{ Bi
   await next()
 }
 
+/**
+ * 會寫進資料庫的內容先扣每天的上傳額度(見 worker/budget.ts),用完回 429 的 Response,還有回 null。
+ * 只管上傳:額度用完的人照樣拉得到資料、刪得掉雲端的東西。記不了的話放行,同限流器
+ */
+async function overDailyUpload(c: AppContext, bytes: number, rows: number): Promise<Response | null> {
+  const who = sourceOf(c)
+  if (who === null) return null
+  try {
+    if (await spendUpload(c.env.DB, who, bytes, rows)) return null
+  } catch (err) {
+    console.error(JSON.stringify({ level: 'error', path: c.req.path, message: `upload budget: ${String(err)}` }))
+    return null
+  }
+  // 有人在灌資料的話,在 Cloudflare 的紀錄裡看得到是哪個 IP
+  console.warn(JSON.stringify({ level: 'warn', path: c.req.path, message: 'daily upload limit', who }))
+  c.header('Retry-After', String(secondsToNextDay()))
+  return c.json({ error: 'daily limit' }, 429)
+}
+
+// 監看服務用這個看網站還活著嗎:順便問資料庫一句,資料庫連不上時回 500,不是一切正常
+app.get('/api/health', limit('SYNC_LIMITER', 10), async (c) => {
+  await c.env.DB.prepare("SELECT value FROM meta WHERE key = 'seq'").first()
+  return c.json({ ok: true })
+})
+
+// ---------- 使用者裝置上的錯誤 ----------
+
+/** 一份回報最多多大:正常不到 2 KB */
+const MAX_REPORT_BYTES = 8_000
+const textOf = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '')
+
+/**
+ * App 在使用者的裝置上出錯時送來(src/lib/errorReport.ts;整個 App 沒跑起來時是 public/boot.js)。
+ * 只印成一行,和伺服器自己的錯誤在同一個地方看;不存進資料庫,也不和同步的資料連在一起。
+ * 誰都能送,所以只收認得的欄位、限制長度
+ */
+app.post('/api/errors', limit('ERROR_LIMITER', 60), bodyLimit({ maxSize: MAX_REPORT_BYTES, onError: tooLarge }), async (c) => {
+  const r = await c.req.json().catch(() => null) as Record<string, unknown> | null
+  if (r === null || typeof r !== 'object' || textOf(r.name, 1) === '') return c.json({ error: 'invalid report' }, 400)
+  const placesOf = (v: unknown): unknown[] => (Array.isArray(v) ? v.slice(0, 12) : []).filter((f) => typeof f === 'string' && f.length < 120 && /^[\w.-]+:\d+:\d+$/.test(f))
+  console.error(JSON.stringify({
+    level: 'error', source: 'app',
+    kind: textOf(r.kind, 20), page: textOf(r.page, 40), name: textOf(r.name, 60), message: textOf(r.message, 300),
+    stack: placesOf(r.stack), component: placesOf(r.component),
+    version: textOf(r.version, 40), standalone: r.standalone === true, browser: textOf(c.req.header('user-agent'), 300),
+  }))
+  return c.body(null, 204)
+})
+
 const TABLE_COLS = {
   decks: ['id', 'name', 'new_per_day', 'updated_at', 'deleted', 'namespace'],
-  notes: ['id', 'deck_id', 'expression', 'reading', 'meaning', 'accent', 'reversed', 'updated_at', 'deleted', 'namespace'],
+  notes: ['id', 'deck_id', 'expression', 'reading', 'meaning', 'accent', 'example', 'reversed', 'updated_at', 'deleted',
+    'namespace'],
   cards: ['id', 'note_id', 'deck_id', 'direction', 'due', 'stability', 'difficulty',
     'elapsed_days', 'scheduled_days', 'learning_steps', 'reps', 'lapses', 'state',
     'last_review', 'suspended', 'updated_at', 'deleted', 'namespace'],
@@ -105,40 +175,29 @@ const TABLE_COLS = {
   settings: ['id', 'value', 'updated_at', 'deleted', 'namespace'],
 } as const
 
-// 舊 client 不會送 accent / suspended;缺的欄位補預設值(兩欄都是 NOT NULL)。
+// 後來才加的欄位:舊 client 推上來的列沒有。新的一列補預設值(這幾欄都是 NOT NULL);
+// 已經有的那一列則留著原本的值不動(見 writeRow)—— 手機還沒更新的人改了一個字,
+// 不該把電腦上寫好的例句洗掉、把標成「已經會了」的卡放回佇列。
 // 其餘欄位缺值仍走 null(例如 cards.last_review 本來就可 null)。
-// 代價:舊 client 評分一張卡會把它的 suspended 洗回 0 —— 與 accent 同一個已接受的邊角,
-// 只在各裝置版本不一致的期間發生。
 const COL_DEFAULTS: Partial<Record<TableName, Record<string, unknown>>> = {
-  notes: { accent: '' },
+  notes: { accent: '', example: '' },
   cards: { suspended: 0 },
 }
 
 type TableName = keyof typeof TABLE_COLS
 
-// server_seq is no longer bound as a JS-computed value: it's taken inline via a
-// subquery on meta so that "bump seq" + "write row" become two statements in the
-// SAME db.batch() call — D1 executes a batch as one atomic transaction, running
-// statements in order, so the write's subquery sees exactly the value its own
-// preceding bump produced (same per-row semantics as the old sequential
-// nextSeq()-then-INSERT, just packed into one API call instead of two).
-const SEQ_EXPR = "(SELECT value FROM meta WHERE key = 'seq')"
-const BUMP_SEQ_SQL = "UPDATE meta SET value = value + 1 WHERE key = 'seq'"
+// 每一列的 server_seq 都不同、一直變大,拉資料的游標靠它。一批(db.batch() = 一個交易,照順序跑)先把計數器
+// 往前推「這批有幾列」,再一列一列寫,各自往回數:計數器只更新一次,不是每列一次 —— D1 的寫入照列數收費。
+// 比較舊而沒寫進去的列也佔一號,留下空號沒關係:游標只要求變大,不要求連續。
+const BUMP_SEQ_SQL = "UPDATE meta SET value = value + ? WHERE key = 'seq'"
+const SEQ_EXPR = "(SELECT value FROM meta WHERE key = 'seq') - ?"
 
-// Two statements per row: [0] bumps the shared seq counter, [1] does the actual
-// write. Bumping unconditionally (even for rows the LWW/idempotency check below
-// will end up ignoring) leaves a harmless gap in server_seq — pull's cursor
-// semantics only rely on server_seq being monotonically increasing, not
-// contiguous, so gaps are safe.
-//
+/** 寫一列。back:這一列後面同一批還有幾列(號碼從計數器往回數) */
 // 注意:namespace 不在 upsert 的 conflict target —— conflict 仍以 id(全表唯一 PK)為準。
 // 同一個 id 已經在別的空間時,push 先查出來、不寫、回報給客戶端換新 id(見 findTaken);
 // upsert 的 WHERE 再擋一次,就算查完到寫入之間有別的空間寫進同一個 id,也不會把那一列搬走。
 // 這是刻意的輕量設計(非安全邊界);見 spec 2026-07-16-sync-namespace-design.md「安全」。
-function buildRowStatements(
-  db: D1Database, table: TableName, row: Record<string, unknown>,
-): [D1PreparedStatement, D1PreparedStatement] {
-  const bump = db.prepare(BUMP_SEQ_SQL)
+function writeRow(db: D1Database, table: TableName, row: Record<string, unknown>, back: number): D1PreparedStatement {
   const cols = TABLE_COLS[table]
   const allCols = [...cols, 'server_seq']
   const colPlaceholders = cols.map(() => '?').join(', ')
@@ -151,10 +210,9 @@ function buildRowStatements(
 
   if (table === 'review_logs') {
     // review_logs are immutable events keyed by id: atomic no-op on duplicate id.
-    const write = db.prepare(
+    return db.prepare(
       `INSERT OR IGNORE INTO review_logs (${allCols.join(', ')}) VALUES (${colPlaceholders}, ${SEQ_EXPR})`,
-    ).bind(...values)
-    return [bump, write]
+    ).bind(...values, back)
   }
 
   // Atomic LWW upsert: a single statement replaces the previous SELECT-then-INSERT
@@ -165,31 +223,23 @@ function buildRowStatements(
   // updated. Existing id with older/equal updated_at -> WHERE clause false, DO
   // UPDATE is skipped, row is left untouched (LWW: 較舊或同時間戳忽略).
   // 別的空間的同 id 列也不動(不搬走)。
-  const updateSet = cols.map((c) => `${c} = excluded.${c}`).concat('server_seq = excluded.server_seq').join(', ')
-  const write = db.prepare(`
+  // 推上來的列沒有的欄位(舊 client 不認得的)不更新:留著空間裡原本的值
+  const updateSet = cols.filter((c) => row[c] !== undefined || COL_DEFAULTS[table]?.[c] === undefined)
+    .map((c) => `${c} = excluded.${c}`).concat('server_seq = excluded.server_seq').join(', ')
+  return db.prepare(`
     INSERT INTO ${table} (${allCols.join(', ')}) VALUES (${colPlaceholders}, ${SEQ_EXPR})
     ON CONFLICT(id) DO UPDATE SET ${updateSet}
     WHERE excluded.updated_at > ${table}.updated_at AND ${table}.namespace = excluded.namespace
-  `).bind(...values)
-  return [bump, write]
+  `).bind(...values, back)
 }
 
-// D1 batch() = 1 API call (subrequest) regardless of how many statements it holds,
-// which is exactly what lets a big push stay under Cloudflare's per-invocation
-// subrequest limit. Still chunk at 100 statements (50 rows) per batch call to stay
-// well under D1's bound-param/statement-count limits per call.
+// 一次 db.batch() 最多幾句(推送是幾列)。一批只算一次對 D1 的請求 —— Worker 一次執行能發的有限;
+// 又不能太長,一批是一個交易,寫的時候別人都在等
 const STATEMENTS_PER_BATCH = 100
-
-// Each row contributes exactly 2 statements (bump + write, see buildRowStatements)
-// and callers rely on chunk boundaries never splitting a row's pair across two
-// db.batch() calls. That only holds if STATEMENTS_PER_BATCH is even — enforce it
-// once at module load instead of re-deriving/trusting it at every call site.
-if (STATEMENTS_PER_BATCH % 2 !== 0) throw new Error('STATEMENTS_PER_BATCH must be even')
 
 // 一個欄位最長 MAX_FIELD_CHARS 字(shared/limits.ts):不讓一個請求塞進幾 MB(灌爆 D1)。
 // 超過的那一列跳過(回報給客戶端,客戶端留著 dirty),同一次推送的其他列照常存,不會整台卡住
-/** 一次推送的上限:客戶端每批最多 200 列、約 1 MB(見 src/lib/sync.ts 的 PUSH_CHUNK_*),留好幾倍的餘裕 */
-const MAX_PUSH_BYTES = 4_000_000
+/** 一次推送最多幾列:客戶端每批最多 200 列 */
 const MAX_PUSH_ROWS = 1_000
 
 /**
@@ -275,11 +325,12 @@ async function findIds(db: D1Database, space: string, want: IdSets, op: '=' | '!
 
 const SPACE_TABLES = ['decks', 'notes', 'cards', 'review_logs', 'settings'] as const
 
+const toHex = (bytes: Uint8Array): string => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+const sha256 = async (text: string): Promise<string> =>
+  toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))))
+
 /** 刪除過的空間只記金鑰的雜湊:資料庫外洩也拿不到金鑰本身 */
-async function spaceHash(space: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(space))
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
-}
+const spaceHash = sha256
 
 /** 這個空間在伺服器上有沒有任何一列(舊版自訂的金鑰只能繼續用已經有資料的空間) */
 async function spaceHasRows(db: D1Database, space: string): Promise<boolean> {
@@ -331,8 +382,9 @@ async function checkSpace(c: AppContext): Promise<string | Response> {
  * 刪除雲端資料:空間裡五張表的列全部刪掉,並記下這組金鑰已經刪除(之後同步一律 410,見 checkSpace)。
  * 同一個 batch = 同一個交易,不會刪到一半。重送(例如回應在路上掉了)照樣回成功。
  * 一鍵分享的牌組不在空間裡(誰拿到連結誰就能匯入),不受影響,180 天後自動清掉。
+ * 次數照查空間的算(比推、拉緊):刪除過的金鑰一直留著,不能讓人拿亂填的金鑰把那張表養大
  */
-app.delete('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
+app.delete('/api/sync', limit('SUMMARY_LIMITER', 60), async (c) => {
   const space = c.req.header('x-sync-space') ?? ''
   if (space === '') return c.json({ error: 'missing space' }, 400)
   const legacyLimited = await overLegacyLimit(c, space)
@@ -352,15 +404,14 @@ app.post('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
   const checked = await checkSpace(c)
   if (checked instanceof Response) return checked
   const space = checked
-  if (Number(c.req.header('content-length') ?? 0) > MAX_PUSH_BYTES) return c.json({ error: 'payload too large' }, 413)
-  const raw = await c.req.text()
-  // 沒帶 Content-Length(分塊傳送)的也要擋:讀完再量一次
-  if (raw.length > MAX_PUSH_BYTES) return c.json({ error: 'payload too large' }, 413)
+  const raw = await c.req.arrayBuffer()
   let body: SyncPush | null = null
-  try { body = JSON.parse(raw) as SyncPush } catch { body = null }
+  try { body = JSON.parse(new TextDecoder().decode(raw)) as SyncPush } catch { body = null }
   if (body === null || typeof body !== 'object') return c.json({ error: 'invalid body' }, 400)
   const rowCount = SPACE_TABLES.reduce((n, t) => n + (Array.isArray(body[t]) ? (body[t] as unknown[]).length : 0), 0)
   if (rowCount > MAX_PUSH_ROWS) return c.json({ error: 'too many rows' }, 413)
+  const limited = rowCount > 0 ? await overDailyUpload(c, raw.byteLength, rowCount) : null
+  if (limited) return limited
   const db = c.env.DB
   // 跳過的列會回報給客戶端,客戶端據此保留 dirty(資料沒被丟掉,只是沒存進去)
   const skipped: string[] = []
@@ -410,7 +461,10 @@ app.post('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
   }
   const stored = await findIds(db, space, check, '=')
   const conflictSets = emptyIdSets()
-  const statements: D1PreparedStatement[] = []
+  const writes: typeof rowsToWrite = []
+  // 刪掉的牌組最後才寫:底下分好幾批寫進去,別台剛好在中間來拉的話,會看到牌組刪了、字還沒搬到別副,
+  // 整理時就把那些字一起刪掉(客戶端分好幾次推的時候也把它放最後,見 src/lib/sync.ts 的 tagRows)
+  const deadDecks: typeof rowsToWrite = []
   for (const { t, r } of rowsToWrite) {
     if (t !== 'settings') {
       const id = r.id as string
@@ -435,17 +489,22 @@ app.post('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
         continue
       }
     }
-    statements.push(...buildRowStatements(db, t, r))
+    (t === 'decks' && r.deleted ? deadDecks : writes).push({ t, r })
   }
+  writes.push(...deadDecks)
   const conflicts: Partial<Record<ConflictTable, string[]>> = {}
   for (const t of CONFLICT_TABLES) if (conflictSets[t].size > 0) conflicts[t] = [...conflictSets[t]]
-  for (let i = 0; i < statements.length; i += STATEMENTS_PER_BATCH) {
-    await db.batch(statements.slice(i, i + STATEMENTS_PER_BATCH))
+  for (let i = 0; i < writes.length; i += STATEMENTS_PER_BATCH) {
+    const rows = writes.slice(i, i + STATEMENTS_PER_BATCH)
+    await db.batch([
+      db.prepare(BUMP_SEQ_SQL).bind(rows.length),
+      ...rows.map(({ t, r }, k) => writeRow(db, t, r, rows.length - 1 - k)),
+    ])
   }
   // 開頭檢查過之後、寫進去之前,剛好有人刪了這個空間(例如另一台按了刪除,這台在背景補推):這批寫進了刪掉的空間。
   // D1 的寫入一個一個排隊:刪除要嘛在這次查詢之前就生效(這裡查得到、自己清掉),要嘛在最後一批寫入之後
   // (刪除自己會清掉),兩種都不會留下東西 —— 不能指望這台還有下一個請求來清(切到背景的補推就只有這一次)
-  if (statements.length > 0 && await isDeleted(db, space)) {
+  if (writes.length > 0 && await isDeleted(db, space)) {
     await db.batch(purgeSpace(db, space))
     return c.json({ error: 'space deleted' }, 410)
   }
@@ -474,26 +533,58 @@ app.get('/api/sync/summary', limit('SUMMARY_LIMITER', 60), async (c) => {
   return c.json({ decks: results.filter((r) => !r.deleted).length, ids: results.map((r) => r.id) })
 })
 
+/** 一頁最多幾列:回應不會大到 Worker 或手機吃不下(複習紀錄一直累積,十萬筆就是三十幾 MB) */
+const MAX_PULL_ROWS = 5_000
+
+/**
+ * 拉 since 之後的變更。帶 limit 就分頁:照 server_seq(每一列都不同、全部的表共用一個計數器)切,
+ * 一次回「seq 最小的那一段」—— 五張表裡 seq ≤ 這一頁終點的列全部都在,more: true 時從 seq 接著拉。
+ * 沒帶 limit 的舊 client 照舊一次拿全部。
+ */
 app.get('/api/sync', limit('SYNC_LIMITER', 10), async (c) => {
   const since = Number(c.req.query('since') ?? '0')
   if (Number.isNaN(since) || since < 0) return c.json({ error: 'invalid since' }, 400)
+  const wanted = c.req.query('limit')
+  const size = wanted === undefined ? null : Math.min(Number(wanted), MAX_PULL_ROWS)
+  if (size !== null && !(Number.isInteger(size) && size >= 1)) return c.json({ error: 'invalid limit' }, 400)
   const checked = await checkSpace(c)
   if (checked instanceof Response) return checked
   const space = checked
   const db = c.env.DB
-  const pullTable = async <T>(table: TableName): Promise<T[]> => {
-    const res = await db.prepare(`SELECT * FROM ${table} WHERE namespace = ? AND server_seq > ?`)
-      .bind(space, since).all<T & { server_seq: number; namespace: string }>()
-    return res.results.map(({ server_seq: _s, namespace: _n, ...rest }) => rest as unknown as T)
+  // 先記下計數器走到哪,每張表都只讀到這裡。表是一張一張讀的:讀的期間別台又推了東西,前面讀過的表沒有它、
+  // 後面的有 —— 這一頁的終點照後面的算,前面漏掉的那一列就再也拉不到了。晚到的留給下一次
+  const meta = await db.prepare("SELECT key, value FROM meta WHERE key IN ('seq', 'restored_at')").all<{ key: string; value: number }>()
+  const metaOf = (key: string) => meta.results.find((m) => m.key === key)?.value
+  const upto = metaOf('seq')!
+  const restoredAt = metaOf('restored_at')
+  type Row = Record<string, unknown> & { server_seq: number; namespace: string }
+  const read = async (table: TableName): Promise<Row[]> => {
+    const sql = `SELECT * FROM ${table} WHERE namespace = ? AND server_seq > ? AND server_seq <= ?`
+    const res = await (size === null
+      ? db.prepare(sql).bind(space, since, upto)
+      // 多讀一列才知道後面還有沒有
+      : db.prepare(`${sql} ORDER BY server_seq LIMIT ?`).bind(space, since, upto, size + 1)
+    ).all<Row>()
+    return res.results
   }
-  const seqRow = await db.prepare("SELECT value FROM meta WHERE key = 'seq'").first<{ value: number }>()
+  const rows = {} as Record<TableName, Row[]>
+  for (const t of SPACE_TABLES) rows[t] = await read(t)
+  // 有哪張表裝不下:這一頁到「最早裝不下的那張表」的第 size 列為止,別張表在那之後的也留給下一頁 ——
+  // 游標只有一個,一頁裡不能有的表拉到前面、有的還在後面
+  const full = SPACE_TABLES.filter((t) => size !== null && rows[t].length > size)
+  const end = full.length === 0 ? null : Math.min(...full.map((t) => rows[t][size! - 1].server_seq))
+  const page = <T>(table: TableName): T[] => rows[table]
+    .filter((r) => end === null || r.server_seq <= end)
+    .map(({ server_seq: _s, namespace: _n, ...rest }) => rest as unknown as T)
   const resp: SyncPullResponse = {
-    decks: await pullTable<DeckRecord>('decks'),
-    notes: await pullTable<NoteRecord>('notes'),
-    cards: await pullTable<CardRecord>('cards'),
-    review_logs: await pullTable<ReviewLogRecord>('review_logs'),
-    settings: (await pullTable<SettingRecord>('settings')).map((s) => ({ ...s, id: settingClientId(space, s.id) })),
-    seq: seqRow!.value,
+    decks: page<DeckRecord>('decks'),
+    notes: page<NoteRecord>('notes'),
+    cards: page<CardRecord>('cards'),
+    review_logs: page<ReviewLogRecord>('review_logs'),
+    settings: page<SettingRecord>('settings').map((s) => ({ ...s, id: settingClientId(space, s.id) })),
+    seq: end ?? upto,
+    ...(end !== null ? { more: true as const } : {}),
+    ...(restoredAt !== undefined ? { restored_at: restoredAt } : {}),
   }
   return c.json(resp)
 })
@@ -585,6 +676,8 @@ app.post('/api/accent/lookup', limit('ACCENT_LIMITER', 10), async (c) => {
 // 與同步空間無關。code 8 字 × 31 種 ≈ 2^40,夠擋亂猜。
 
 const SHARE_MAX_ROWS = 5000
+/** 這個時間之前建立的分享已經失效:讀不到,下次有人建立分享時清掉 */
+const shareCutoff = (): number => Date.now() - SHARE_DAYS * 86400_000
 const SHARE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789'
 
 function genShareCode(): string {
@@ -592,15 +685,30 @@ function genShareCode(): string {
   return Array.from(bytes, (b) => SHARE_ALPHABET[b % SHARE_ALPHABET.length]).join('')
 }
 
-interface ShareRow { expression: string; reading: string; meaning: string; accent: string }
+interface ShareRow { expression: string; reading: string; meaning: string; accent: string; example?: string }
+
+/** 解開 gzip。幾十 KB 可以解成幾十 MB:解到上限就停,回 null */
+async function gunzip(body: ReadableStream<Uint8Array>): Promise<string | null> {
+  const decoder = new TextDecoder()
+  let text = '', size = 0
+  for await (const chunk of body.pipeThrough(new DecompressionStream('gzip'))) {
+    size += chunk.byteLength
+    if (size > MAX_BODY_BYTES) return null
+    text += decoder.decode(chunk, { stream: true })
+  }
+  return text + decoder.decode()
+}
+
+const readShare = (db: D1Database, code: string) =>
+  db.prepare('SELECT name, payload FROM shares WHERE code = ? AND created_at >= ?')
+    .bind(code, shareCutoff()).first<{ name: string; payload: string }>()
 
 app.post('/api/share', limit('SHARE_CREATE_LIMITER', 60), async (c) => {
   // 大牌組的 JSON 上傳可觀(869 筆約 57KB),客戶端會 gzip(約剩 1/3)再送
   let body: { name?: unknown; rows?: unknown } | null = null
   try {
-    const text = c.req.header('x-body-gzip') === '1'
-      ? await new Response(c.req.raw.body!.pipeThrough(new DecompressionStream('gzip'))).text()
-      : await c.req.text()
+    const text = c.req.header('x-body-gzip') === '1' ? await gunzip(c.req.raw.body!) : await c.req.text()
+    if (text === null) return tooLarge(c)
     body = JSON.parse(text) as { name?: unknown; rows?: unknown }
   } catch {
     body = null
@@ -615,7 +723,7 @@ app.post('/api/share', limit('SHARE_CREATE_LIMITER', 60), async (c) => {
   const rows: ShareRow[] = []
   for (const r of body.rows as Record<string, unknown>[]) {
     if (r === null || typeof r !== 'object') return c.json({ error: 'invalid row' }, 400)
-    const { expression, reading, meaning, accent } = r
+    const { expression, reading, meaning, accent, example } = r
     if (typeof expression !== 'string' || expression === '' || typeof meaning !== 'string' || meaning === '') {
       return c.json({ error: 'each row needs expression and meaning' }, 400)
     }
@@ -624,51 +732,95 @@ app.post('/api/share', limit('SHARE_CREATE_LIMITER', 60), async (c) => {
       reading: typeof reading === 'string' ? reading : '',
       meaning,
       accent: typeof accent === 'string' ? accent : '',
+      // 沒有例句就不存空的欄位
+      ...(typeof example === 'string' && example !== '' ? { example } : {}),
     })
   }
   const payload = JSON.stringify(rows)
-  // 869 個字的牌組約 57 KB:600 KB 放得下 SHARE_MAX_ROWS 個字,又不讓分享變成免費的檔案空間
+  // 869 個字的牌組約 57 KB、每個字都有例句的約兩倍:60 萬字放得下 SHARE_MAX_ROWS 個字(含一般長度的例句),
+  // 又不讓分享變成免費的檔案空間。中日文一個字佔 3 bytes,再往上就超過 D1 一列 2 MB 的上限
   if (payload.length > 600_000) return c.json({ error: 'payload too large' }, 400)
+  const limited = await overDailyUpload(c, new TextEncoder().encode(payload).length, 1)
+  if (limited) return limited
   const code = genShareCode()
-  // 順手清掉半年前的舊分享,表才不會被匿名寫入無限養大
-  const cutoff = Date.now() - 180 * 86400_000
+  // 收回用的憑證:只有建立的那台拿得到(拿到連結的人不能替他收回),這裡只存雜湊
+  const token = toHex(crypto.getRandomValues(new Uint8Array(16)))
   await c.env.DB.batch([
-    c.env.DB.prepare('DELETE FROM shares WHERE created_at < ?').bind(cutoff),
-    c.env.DB.prepare('INSERT INTO shares (code, name, payload, created_at) VALUES (?, ?, ?, ?)')
-      .bind(code, body.name.trim(), payload, Date.now()),
+    // 順手清掉過期的,表才不會被匿名寫入無限養大
+    c.env.DB.prepare('DELETE FROM shares WHERE created_at < ?').bind(shareCutoff()),
+    c.env.DB.prepare('INSERT INTO shares (code, name, payload, created_at, owner_hash) VALUES (?, ?, ?, ?, ?)')
+      .bind(code, body.name.trim(), payload, Date.now(), await sha256(token)),
   ])
-  return c.json({ code })
+  return c.json({ code, token })
 })
 
-const escapeHtml = (s: string) =>
-  s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!))
+// 收回分享。已經不在了(過期、重送)照樣回成功;憑證不對一律 403
+app.delete('/api/share/:code', limit('SHARE_READ_LIMITER', 60), async (c) => {
+  const row = await c.env.DB.prepare('SELECT owner_hash FROM shares WHERE code = ?')
+    .bind(c.req.param('code')).first<{ owner_hash: string | null }>()
+  if (row === null) return c.json({ ok: true })
+  const token = c.req.header('x-share-token') ?? ''
+  if (token === '' || row.owner_hash !== await sha256(token)) return c.json({ error: 'forbidden' }, 403)
+  await c.env.DB.prepare('DELETE FROM shares WHERE code = ?').bind(c.req.param('code')).run()
+  return c.json({ ok: true })
+})
 
 // 分享連結貼到 LINE/Discord 時要有像樣的預覽:/import 先進 worker,
 // 有 share 參數就把牌組名與筆數塞進 og: 標籤,其餘原樣回 SPA shell。
 app.get('/import', async (c) => {
-  const shell = await c.env.ASSETS.fetch(new URL('/', c.req.url))
+  const page = await c.env.ASSETS.fetch(new URL('/', c.req.url))
   const code = c.req.query('share')
-  if (code === undefined || code === '') return shell
+  if (code === undefined || code === '') return page
+  // 說好了拿到連結的人才看得到:就算有人把連結貼在公開的地方,搜尋引擎也不要收錄
+  const shell = new Response(page.body, page)
+  shell.headers.set('X-Robots-Tag', 'noindex')
   // 打開分享連結是一般的換頁,超過額度不回 429 錯誤頁:照樣給頁面,只是不查預覽(頁面自己讀分享時才會被擋)
   if (await overLimit(c, 'SHARE_READ_LIMITER')) return shell
-  const row = await c.env.DB.prepare('SELECT name, payload FROM shares WHERE code = ?')
-    .bind(code).first<{ name: string; payload: string }>().catch(() => null)
+  const row = await readShare(c.env.DB, code).catch(() => null)
   if (row === null) return shell
   const count = (JSON.parse(row.payload) as unknown[]).length
-  const meta =
-    `<meta property="og:title" content="${escapeHtml(row.name)} — 字卡牌組分享">` +
-    `<meta property="og:description" content="${count} 個單字，點開直接匯入">` +
-    `<meta property="og:type" content="website">`
+  // 頁面本來就有 App 的 og 標籤(index.html):換掉內容,不要再加一組 —— 預覽多半只看第一個
+  const set = (content: string) => ({ element(el: Element) { el.setAttribute('content', content) } })
   return new HTMLRewriter()
-    .on('head', { element(el) { el.append(meta, { html: true }) } })
+    .on('meta[property="og:title"]', set(`${row.name} — 字卡牌組分享`))
+    .on('meta[property="og:description"]', set(`${count} 個單字，點開直接匯入`))
+    .on('head', {
+      element(el) { el.append(`<meta property="og:image" content="${new URL('/pwa-512x512.png', c.req.url)}">`, { html: true }) },
+    })
     .transform(shell)
 })
 
 app.get('/api/share/:code', limit('SHARE_READ_LIMITER', 60), async (c) => {
-  const row = await c.env.DB.prepare('SELECT name, payload FROM shares WHERE code = ?')
-    .bind(c.req.param('code')).first<{ name: string; payload: string }>()
+  const row = await readShare(c.env.DB, c.req.param('code'))
   if (row === null) return c.json({ error: 'not found' }, 404)
   return c.json({ name: row.name, rows: JSON.parse(row.payload) })
 })
 
-export default app
+// ---------- 每天提醒複習(見 worker/reminders.ts) ----------
+// 每個回應都帶公鑰:瀏覽器訂閱要用;裝置手上的訂閱是用舊金鑰訂的,也靠它發現、重新訂閱
+
+const siteOf = (c: AppContext): string => new URL(c.req.url).origin
+
+app.get('/api/reminder', limit('REMINDER_LIMITER', 60), async (c) => c.json({ key: await pushPublicKey(c.env.DB, siteOf(c)) }))
+
+app.put('/api/reminder', limit('REMINDER_LIMITER', 60), async (c) => {
+  const r = parseReminder(await c.req.json().catch(() => null))
+  if (r === null) return c.json({ error: 'invalid reminder' }, 400)
+  const key = await pushPublicKey(c.env.DB, siteOf(c))
+  await saveReminder(c.env.DB, r)
+  return c.json({ ok: true, key })
+})
+
+app.delete('/api/reminder', limit('REMINDER_LIMITER', 60), async (c) => {
+  const body = await c.req.json<{ endpoint?: unknown } | null>().catch(() => null)
+  if (typeof body?.endpoint !== 'string') return c.json({ error: 'invalid reminder' }, 400)
+  await removeReminder(c.env.DB, body.endpoint)
+  return c.json({ ok: true })
+})
+
+export default Object.assign(app, {
+  /** wrangler.jsonc 的 triggers:每五分鐘送一次提醒,每天清理一次 */
+  scheduled: (event: ScheduledController, env: Pick<Env, 'DB'>, ctx: ExecutionContext): void => {
+    ctx.waitUntil(event.cron.startsWith('*/') ? sendReminders(env.DB) : cleanup(env.DB))
+  },
+})

@@ -4,6 +4,9 @@
 .deck-actions { display: flex; gap: 10px; margin-top: 16px; }
 .deck-review-btn { flex: 2; }
 .deck-add-btn { flex: 1; width: auto; }
+/* 字放大之後兩顆排不下就分成兩排,不要把「新增」擠成兩行 */
+html[data-text] .deck-actions { flex-wrap: wrap; }
+html[data-text] .deck-actions > .btn { flex: 1 1 auto; width: auto; white-space: nowrap; }
 .deck-review-btn[aria-disabled="true"] { color: var(--success); opacity: 1; cursor: default; }
 
 .deck-progress { margin-top: 14px; align-items: center; }
@@ -12,7 +15,6 @@
 /* 搜尋 + 排序 */
 .list-tools { display: flex; gap: 8px; align-items: center; margin-top: 22px; }
 .list-tools .search-field { flex: 1; min-width: 0; }
-.list-tools input[type="search"]::-webkit-search-cancel-button { display: none; }
 .list-tools .icon-btn.filled { width: 40px; height: 40px; border-radius: var(--radius-control); background: var(--surface); color: var(--accent); }
 
 /* 狀態篩選 chip:橫向可捲,不換行 */
@@ -66,6 +68,8 @@
 .note-line2 { display: flex; gap: 0 10px; flex-wrap: wrap; font-size: var(--fs-subhead); }
 .note-reading { color: var(--text-2); }
 .note-meaning { color: var(--text-2); overflow-wrap: anywhere; }
+/* 搜尋時只有例句對得上的字:多一行那句例句 */
+.note-example { font-size: var(--fs-subhead); overflow-wrap: anywhere; }
 /* 選取的列滑過去、按下去也維持主色淡底:共用的 button.row:hover(0,2,1)會蓋成灰底,看起來像沒選到。
    不換成更深的 --accent-tint-pressed:深色模式的意思只剩 3.84:1 */
 .note-row.selected, .note-row.selected:hover, .note-row.selected:active { background: var(--accent-tint); }
@@ -82,9 +86,18 @@
 /* 怎麼標的說明:keep-all 只在標點(「」，)換行,320 寬才不會把「複習」拆成兩行。
    搜尋那句不用:長的搜尋字會整串被推到下一行,「找不到」孤零零留在上面 */
 .list-empty .hint { word-break: keep-all; overflow-wrap: anywhere; }
-/* 欄位底下的提示與錯誤:貼著上面那一欄(表單的 gap 是 16px) */
-.accent-hint, .field-err { margin-top: -8px; padding: 0 2px; }
 .list-count { text-align: center; color: var(--text-2); font-size: var(--fs-footnote); margin-top: 14px; }
+
+/* 搜尋頁(所有牌組) */
+.search-page-tools { margin-top: 14px; }
+/* 還沒打字時是空的(一直掛著,讀螢幕才會唸結果):不佔高度 */
+.search-summary { padding: 0 16px; margin-top: 14px; color: var(--text-2); font-size: var(--fs-footnote); overflow-wrap: anywhere; }
+.search-summary:empty { margin-top: 0; }
+.search-summary + .note-list { margin-top: 7px; }
+/* 找不到:和牌組頁的一樣放中間,底下接著「新增這個字」 */
+.search-summary.none { margin-top: 36px; font-size: var(--fs-body); text-align: center; text-wrap: balance; }
+.search-add { display: flex; justify-content: center; margin-top: 14px; }
+.search-hint { padding: 0 16px; margin-top: 12px; }
 .list-count .link { font-size: var(--fs-footnote); }
 
 /* 批次選取時,底部浮一條動作列(在分頁列上方) */
@@ -108,12 +121,12 @@
 .batch-actions { display: flex; gap: 10px; margin-left: auto; }
 .batch-actions .btn.sm { padding: 0 12px; }
 /* 批次列疊在捲動區底部(分頁列在捲動區外面):列表最後一行要能捲到它上面 */
-.page:has(.batch-bar) { padding-bottom: calc(var(--batch-h, 54px) + 40px + var(--kb-inset, 0px)); }
+.page.with-batch-bar { padding-bottom: calc(var(--batch-h) + 40px + var(--kb-inset, 0px)); }
 @media (min-width: 768px) { .batch-bar { bottom: 20px; } }
 /* 選取模式的提示浮在批次列上方:疊在上面的話,「復原」剛好落在批次按鈕的位置,連點一下就把剛才的批次復原了。
-   --batch-h 是批次列實際的高度(DeckDetail 量的,換行時會變高);量到之前先用一行的高度 */
-.page:has(.batch-bar) .toast { bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 10px + var(--batch-h, 54px) + 12px); }
-@media (min-width: 768px) { .page:has(.batch-bar) .toast { bottom: calc(20px + var(--batch-h, 54px) + 12px); } }
+   --batch-h 是批次列實際的高度(DeckDetail 量的,換行時會變高) */
+.page.with-batch-bar .toast { bottom: calc(var(--tabbar-h) + var(--safe-bottom) + 10px + var(--batch-h) + 12px); }
+@media (min-width: 768px) { .page.with-batch-bar .toast { bottom: calc(20px + var(--batch-h) + 12px); } }
 
 /* 新增 / 編輯卡片 */
 .note-form .list-section { margin-top: 0; }

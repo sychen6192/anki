@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
   ShareNotFoundError, ShareTooLargeError, createShare, fetchShare, isInAppBrowser, isStandaloneApp, isTouchDevice, normalizeSharedRows,
-  parseShareCode, shareUrlFor, storageSeparateFromApp,
+  cannotInstallApp, parseShareCode, revokeShare, shareUrlFor, storageSeparateFromApp,
 } from '../src/lib/share'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -37,9 +37,15 @@ describe('normalizeSharedRows', () => {
       null, 'text', 42,
       { expression: 5, meaning: '數字單字' },
     ])).toEqual([
-      { expression: '犬', reading: 'いぬ', meaning: '狗', accent: '2' },
-      { expression: '猫', reading: '', meaning: '貓', accent: '' },
+      { expression: '犬', reading: 'いぬ', meaning: '狗', accent: '2', example: '' },
+      { expression: '猫', reading: '', meaning: '貓', accent: '', example: '' },
     ])
+  })
+
+  it('例句帶得過來;不是文字的當成沒有', () => {
+    expect(normalizeSharedRows([
+      { expression: '犬', meaning: '狗', example: ' 犬が走る。\n\n狗在跑。 ' }, { expression: '猫', meaning: '貓', example: 3 },
+    ]).map((r) => r.example)).toEqual(['犬が走る。\n狗在跑。', ''])
   })
 
   it('不是陣列回空陣列', () => {
@@ -49,7 +55,7 @@ describe('normalizeSharedRows', () => {
 })
 
 describe('createShare', () => {
-  const rows = [{ expression: '犬', reading: 'いぬ', meaning: '狗', accent: '' }]
+  const rows = [{ expression: '犬', reading: 'いぬ', meaning: '狗', accent: '', example: '犬が走る。' }]
 
   it('gzip 上傳,帶 x-body-gzip,內容解壓回原本的 JSON', async () => {
     let seen: { url: string; method?: string; headers: Record<string, string>; json: unknown } | null = null
@@ -59,13 +65,24 @@ describe('createShare', () => {
         (init!.body as Blob).stream().pipeThrough(new DecompressionStream('gzip')),
       ).text()
       seen = { url: String(url), method: init!.method, headers, json: JSON.parse(text) }
-      return new Response(JSON.stringify({ code: 'abcd2345' }))
+      return new Response(JSON.stringify({ code: 'abcd2345', token: 'secret' }))
     }) as typeof fetch
-    expect(await createShare('日文', rows, fetchFn)).toBe('abcd2345')
+    expect(await createShare('日文', rows, fetchFn)).toEqual({ code: 'abcd2345', token: 'secret' })
     expect(seen!.url).toBe('/api/share')
     expect(seen!.method).toBe('POST')
     expect(seen!.headers['x-body-gzip']).toBe('1')
     expect(seen!.json).toEqual({ name: '日文', rows })
+  })
+
+  it('沒有例句的字不送空的欄位(大牌組差好幾十 KB)', async () => {
+    vi.stubGlobal('CompressionStream', undefined)
+    let body = ''
+    const fetchFn = (async (_url: unknown, init?: RequestInit) => {
+      body = init!.body as string
+      return new Response(JSON.stringify({ code: 'plain234' }))
+    }) as typeof fetch
+    await createShare('日文', [{ ...rows[0], example: '' }, rows[0]], fetchFn)
+    expect(JSON.parse(body).rows).toEqual([{ expression: '犬', reading: 'いぬ', meaning: '狗', accent: '' }, rows[0]])
   })
 
   it('瀏覽器沒有 CompressionStream 時送未壓縮的 JSON,不帶 x-body-gzip', async () => {
@@ -75,7 +92,8 @@ describe('createShare', () => {
       seen = { headers: init!.headers as Record<string, string>, body: init!.body }
       return new Response(JSON.stringify({ code: 'plain234' }))
     }) as typeof fetch
-    expect(await createShare('日文', rows, fetchFn)).toBe('plain234')
+    // 還沒更新的伺服器沒有 token
+    expect(await createShare('日文', rows, fetchFn)).toEqual({ code: 'plain234', token: '' })
     expect(seen!.headers['x-body-gzip']).toBeUndefined()
     expect(JSON.parse(seen!.body as string)).toEqual({ name: '日文', rows })
   })
@@ -94,6 +112,7 @@ describe('createShare', () => {
     await expect(createShare('A', rows, reply(400, 'payload too large'))).rejects.toThrow('太大')
     await expect(createShare('A', rows, reply(400, 'rows must be 1..5000'))).rejects.toThrow('太大')
     await expect(createShare('A', rows, reply(429, 'too many requests'))).rejects.toThrow('太頻繁')
+    await expect(createShare('A', rows, reply(429, 'daily limit'))).rejects.toThrow('明天再試')
     await expect(createShare('A', rows, reply(400, 'name is required'))).rejects.toThrow('代碼 400')
   })
 
@@ -107,6 +126,23 @@ describe('createShare', () => {
   })
 })
 
+describe('revokeShare', () => {
+  it('帶著憑證 DELETE;失敗時講人話', async () => {
+    let seen: { url: string; init?: RequestInit } | null = null
+    const ok = (async (url: unknown, init?: RequestInit) => {
+      seen = { url: String(url), init }
+      return new Response('{"ok":true}')
+    }) as typeof fetch
+    await revokeShare('abcd2345', 'secret', ok)
+    expect(seen!.url).toBe('/api/share/abcd2345')
+    expect(seen!.init).toMatchObject({ method: 'DELETE', headers: { 'x-share-token': 'secret' } })
+    const status = (n: number) => (async () => new Response('', { status: n })) as typeof fetch
+    await expect(revokeShare('x', 'y', status(403))).rejects.toThrow('到期後會自動失效')
+    await expect(revokeShare('x', 'y', status(429))).rejects.toThrow('太頻繁')
+    await expect(revokeShare('x', 'y', status(502))).rejects.toThrow('稍後再試')
+  })
+})
+
 describe('fetchShare', () => {
   it('回傳清理過的內容;名稱空白時給預設名', async () => {
     const fetchFn = (async (url: unknown) => {
@@ -114,7 +150,7 @@ describe('fetchShare', () => {
       return new Response(JSON.stringify({ name: '  ', rows: [{ expression: '犬 ', meaning: '狗' }, { expression: '' }] }))
     }) as typeof fetch
     expect(await fetchShare('abcd2345', fetchFn)).toEqual({
-      name: '分享的牌組', rows: [{ expression: '犬', reading: '', meaning: '狗', accent: '' }],
+      name: '分享的牌組', rows: [{ expression: '犬', reading: '', meaning: '狗', accent: '', example: '' }],
     })
   })
 
@@ -167,14 +203,12 @@ describe('storageSeparateFromApp', () => {
     expect(storageSeparateFromApp(KAKAO_WEBVIEW, 5)).toBe(true)
   })
 
-  it('Mac / Linux 的 Firefox:不能安裝網頁 App,App 一定在別的瀏覽器', () => {
-    expect(storageSeparateFromApp(MAC_FIREFOX, 0)).toBe(true)
-    expect(storageSeparateFromApp(LINUX_FIREFOX, 0)).toBe(true)
-    expect(storageSeparateFromApp(LINUX_FIREFOX, 10, false)).toBe(true) // 有觸控螢幕的 Linux 筆電,主要還是用滑鼠
-  })
-
-  it('Android 版 Firefox 開電腦版網站(X11 的 UA、觸控為主):共用資料,不必提醒', () => {
-    expect(storageSeparateFromApp(ANDROID_FIREFOX_DESKTOP_SITE, 5, true)).toBe(false)
+  it('Mac / Linux 的 Firefox 裝不了網頁 App:不教人加到主畫面,只說 App 在別的瀏覽器時怎麼辦', () => {
+    for (const ua of [MAC_FIREFOX, LINUX_FIREFOX]) expect([storageSeparateFromApp(ua, 0), cannotInstallApp(ua)]).toEqual([false, true])
+    expect(cannotInstallApp(LINUX_FIREFOX, false)).toBe(true) // 有觸控螢幕的 Linux 筆電,主要還是用滑鼠
+    // Android 版 Firefox 開電腦版網站(X11 的 UA、觸控為主)、Windows 的 Firefox 都裝得了
+    expect(cannotInstallApp(ANDROID_FIREFOX_DESKTOP_SITE, true)).toBe(false)
+    for (const ua of [ANDROID_FIREFOX, WINDOWS_FIREFOX, MAC_CHROME, IPHONE_SAFARI, IPAD_DESKTOP_UA]) expect(cannotInstallApp(ua)).toBe(false)
   })
 
   it('Android Chrome / Firefox 與桌機的 Chrome / Edge、Windows Firefox:共用資料,不必提醒', () => {

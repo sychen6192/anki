@@ -97,7 +97,7 @@ describe('backup', () => {
 
     const pruned = await pruneToBackup(json)
     expect(pruned).toBe(3) // 牌組 + 字 + 卡片
-    expect(await db.decks.get(later.id)).toMatchObject({ deleted: 1, dirty: 1 })
+    expect(await db.decks.get(later.id)).toMatchObject({ deleted: 2, dirty: 1 })
     expect(await db.decks.get(keep.id)).toMatchObject({ deleted: 0, dirty: 0 })
     expect((await db.notes.toArray()).filter((n) => !n.deleted).map((n) => n.expression)).toEqual(['犬'])
     expect(await pruneToBackup(json)).toBe(0) // 再跑一次不會重複標
@@ -162,6 +162,34 @@ describe('backup', () => {
     expect((await db.decks.get('d1'))?.deleted).toBe(0) // 本機保持存活
   })
 
+  it('只有一筆的時間跑到幾年後(別台的時鐘錯得離譜):那一筆蓋得過,其他的照現在的時間,不會跟著跑過去', async () => {
+    const deck = await createDeck('A')
+    const word = (expression: string) => ({ expression, reading: '', meaning: '意思', reversed: false, accent: '' })
+    const [odd, normal] = [await createNote(deck.id, word('犬')), await createNote(deck.id, word('猫'))]
+    const json = await exportBackup()
+    const future = Date.now() + 5 * 365 * 86_400_000
+    await db.notes.update(odd.id, { updated_at: future, meaning: '壞掉的' })
+
+    await importBackup(json)
+    expect(await db.notes.get(odd.id)).toMatchObject({ meaning: '意思', updated_at: future + 1 })
+    const soon = Date.now() + 60_000
+    expect((await db.notes.get(normal.id))!.updated_at).toBeLessThan(soon)
+    expect((await db.decks.get(deck.id))!.updated_at).toBeLessThan(soon)
+    for (const c of await db.cards.toArray()) expect(c.updated_at).toBeLessThan(soon)
+  })
+
+  it('只存在這台的欄位不寫進備份檔', async () => {
+    const deck = await createDeck('A')
+    await createNote(deck.id, { expression: '犬', reading: '', meaning: '狗', reversed: false, accent: '' })
+    await db.decks.update(deck.id, { deleted: 2, deleted_seen_at: 5000 })
+    const data = JSON.parse(await exportBackup()) as Record<string, Record<string, unknown>[]>
+    expect(data.decks).toHaveLength(1)
+    for (const row of [...data.decks, ...data.notes, ...data.cards]) {
+      expect(row).not.toHaveProperty('dirty')
+      expect(row).not.toHaveProperty('deleted_seen_at')
+    }
+  })
+
   it('settings 跟著備份走:還原後拿得回 FSRS 設定,而且是 restore-wins 的新時間戳', async () => {
     await saveFsrsSettings({ ...DEFAULT_FSRS_SETTINGS, desired_retention: 0.85 })
     await db.settings.update('fsrs', { updated_at: 1000 })
@@ -193,7 +221,7 @@ describe('backup', () => {
     expect((await db.cards.get('known'))!.suspended).toBe(2)
   })
 
-  it('匯入缺 accent 的舊備份時,note.accent 補成空字串', async () => {
+  it('匯入缺 accent 的舊備份時,note.accent 補成空字串;缺例句的不補(不知道,不是空白)', async () => {
     const json = JSON.stringify({
       version: 1,
       exported_at: 1000,
@@ -203,5 +231,6 @@ describe('backup', () => {
     })
     await importBackup(json)
     expect((await db.notes.get('n1'))!.accent).toBe('')
+    expect('example' in (await db.notes.get('n1'))!).toBe(false)
   })
 })

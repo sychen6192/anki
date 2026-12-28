@@ -1,4 +1,5 @@
 import { db, type Local } from '../db/db'
+import { stampAfter } from '../db/stamp'
 import type { SettingRecord } from '../../shared/types'
 
 export const FSRS_SETTINGS_ID = 'fsrs'
@@ -66,8 +67,11 @@ export async function getFsrsSettings(): Promise<FsrsSettings> {
 
 /** 存檔並標 dirty;呼叫端記得 requestSync() 推上去、applyFsrsSettings() 讓排程立刻用新值 */
 export async function saveFsrsSettings(s: FsrsSettings): Promise<void> {
-  const row: Local<SettingRecord> = {
-    id: FSRS_SETTINGS_ID, value: JSON.stringify(s), updated_at: Date.now(), deleted: 0, dirty: 1,
-  }
-  await db.settings.put(row)
+  await db.transaction('rw', db.settings, async () => {
+    const old = await db.settings.get(FSRS_SETTINGS_ID)
+    const row: Local<SettingRecord> = {
+      id: FSRS_SETTINGS_ID, value: JSON.stringify(s), updated_at: stampAfter([old]), deleted: 0, dirty: 1,
+    }
+    await db.settings.put(row)
+  })
 }

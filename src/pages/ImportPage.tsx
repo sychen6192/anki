@@ -1,80 +1,61 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
+import { mailto, SUPPORT_EMAIL } from '../lib/about'
 import { errorText } from '../lib/syncText'
 import { db } from '../db/db'
 import { sortDecks } from '../lib/deckOrder'
-import { createDeck, createNotes } from '../db/repo'
+import { importRows, type ImportTarget } from '../db/importRows'
+import { liveNotesOf } from '../db/queries'
 import { requestSync } from '../lib/sync'
 import {
-  autoMapHeaders, decodeCsvBytes, dedupeRows, encodingNote as describeEncoding, mapRows, noteKey, parseCsv,
+  autoMapHeaders, columnExamples, decodeCsvBytes, encodingNote as describeEncoding, mapRows, noteKey, parseCsv, skipTitles,
   type CsvMapping, type ParsedRow,
 } from '../lib/csv'
-import { DECK_TEMPLATES, type DeckTemplate } from '../data/templates'
+import { firstSheet, readExcel, type Sheet } from '../lib/xlsx'
+import { stripRuby } from '../lib/ruby'
 import { MAX_FIELD_CHARS } from '../../shared/limits'
 import { parseApkg, type ApkgParse } from '../lib/apkg'
-import { autoMapFields, mapApkgNotes, type ApkgMapping } from '../lib/apkgMap'
-import { fillMissingAccents } from '../lib/accent'
+import { autoMapFields, decksIn, inDeck, mapApkgNotes, notetypesIn, type ApkgMapping } from '../lib/apkgMap'
 import {
-  fetchShare, isInAppBrowser, isStandaloneApp, isTouchDevice, parseShareCode, ShareNotFoundError, storageSeparateFromApp,
+  cannotInstallApp, fetchShare, isInAppBrowser, isStandaloneApp, isTouchDevice, parseShareCode, ShareNotFoundError, storageSeparateFromApp,
   type SharedDeck,
 } from '../lib/share'
 import { useBusy } from '../lib/useBusy'
+import { IMPORTING_LABEL, SummaryView, summaryText, type ImportResult, type Summary } from '../components/ImportResult'
 import { Loading } from '../components/Loading'
 import { PageHeader } from '../components/PageHeader'
-import { ListSection, Segmented, Switch } from '../components/controls'
-import { CheckIcon, ChevronRightIcon, FileIcon, LinkIcon, UploadIcon } from '../components/icons'
-import { scrollBehavior } from '../lib/motion'
+import { ListSection, Segmented, Switch, useAnnouncer } from '../components/controls'
+import { FileIcon, LinkIcon, UploadIcon } from '../components/icons'
+import { TemplatePicker } from './TemplatePicker'
 import './import.css'
 
 type MappingField = keyof ApkgMapping
 // CSV 與 apkg 都能對應重音欄(重音一向可匯入,只是之前 CSV 的 UI 沒把它露出來)
-const FIELD_LABELS: readonly (readonly [MappingField, string])[] =
-  [['expression', '單字'], ['reading', '讀音'], ['meaning', '意思'], ['accent', '重音']]
-const OPTIONAL_FIELDS = new Set<MappingField>(['reading', 'accent'])
-// 解壓 + wasm heap 的峰值約為原始 DB 的 2~3 倍,手機瀏覽器撐不住更大的檔案
-const MAX_APKG_BYTES = 60 * 1024 * 1024
+const FIELD_LABELS: readonly (readonly [MappingField, string])[] = [
+  ['expression', '單字'], ['reading', '讀音'], ['meaning', '意思'], ['accent', '重音'],
+  ['example', '例句'], ['exampleTranslation', '例句翻譯'],
+]
+const OPTIONAL_FIELDS = new Set<MappingField>(['reading', 'accent', 'example', 'exampleTranslation'])
+// 一格例句超過這麼多行,多半是少了一個引號、後面幾列被併了進來
+const MAX_EXAMPLE_LINES = 8
 
-interface Summary {
-  imported: number; skipped: ParsedRow[]; otherSkipped: number
-  annotated: number; missed: number; annotateSkipped: boolean
-}
-
-/** 一次匯入的結果:摘要 + 匯進哪副牌組(給「開始複習/查看牌組」的連結用) */
-interface ImportResult { summary: Summary; deckId: string }
-
+/** csv 是「表格」:Excel 檔、CSV 檔、貼上的字 */
 type Mode = 'csv' | 'apkg' | 'templates' | 'share'
 
 const MODE_LABELS: readonly (readonly [Mode, string])[] = [
-  ['templates', '範本'], ['csv', 'CSV'], ['apkg', 'Anki'], ['share', '分享連結'],
+  ['templates', '範本'], ['csv', 'Excel'], ['apkg', 'Anki'], ['share', '分享連結'],
 ]
 const MODE_TITLES: Record<Mode, string> = {
-  templates: '從範本加入', csv: '匯入 CSV', apkg: '匯入 Anki 牌組', share: '貼上分享連結',
+  templates: '從範本加入', csv: '匯入 Excel 或 CSV', apkg: '匯入 Anki 牌組', share: '貼上分享連結',
 }
+/** 選檔案時看得到的種類。Excel 的「Unicode 文字」存成 .txt(tab 分隔),也一起收 */
+const TABLE_FILES = ['.xlsx', '.xlsm', '.xls', '.numbers', '.ods', '.csv', '.tsv', '.txt',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel',
+  'text/csv', 'text/tab-separated-values', 'text/plain'].join(',')
 // CSV 範例要用半形逗號(這是檔案格式,不是中文句子);用 join 組起來,標點轉換工具就不會碰它
 const CSV_EXAMPLE = ['単語', 'たんご', '單字'].join(',')
 const isMode = (m: string | null): m is Mode => m === 'csv' || m === 'apkg' || m === 'templates' || m === 'share'
-
-// 連不上網路時講人話(不是瀏覽器的「Failed to fetch」)
-const errText = errorText
-
-/** 匯入要查重音,可能好幾秒:按鈕上講清楚在等什麼。窄螢幕換行時括號那段整段換到下一行,不斷在「重音」中間 */
-// 外面要包一層:.btn 是 flex,不包的話兩段字各自是一個 flex 子元素,排成一列不會換行
-const IMPORTING_LABEL = <span>匯入中…<span className="nowrap">（要查重音，稍等一下）</span></span>
-
-/**
- * 摘要的標題:主句 + 灰字的補充子句;讀螢幕唸的是接起來的同一句(summaryText)。
- * 一個新字都沒有時不說「匯入 0 個字」(配上綠色勾勾像是成功了),直接講都已經有了
- */
-function summaryTitle(s: Summary): { main: string; subs: string[] } {
-  const nothingNew = s.imported === 0 && s.skipped.length > 0
-  const subs = [
-    nothingNew ? `，${s.skipped.length} 個都已經在牌組裡了` : s.skipped.length > 0 ? `，${s.skipped.length} 個已經有了，跳過` : '',
-    s.otherSkipped > 0 ? `，略過其他筆記類型的 ${s.otherSkipped} 個` : '',
-  ].filter((t) => t !== '')
-  return { main: nothingNew ? '沒有新的字' : `匯入 ${s.imported} 個字`, subs }
-}
-const summaryText = (s: Summary) => { const { main, subs } = summaryTitle(s); return main + subs.join('') }
 
 /** 超過 n 個字的截斷加「…」(用 Array.from 數,不把罕用字、emoji 切成半個) */
 function clip(s: string, n: number): string {
@@ -83,53 +64,8 @@ function clip(s: string, n: number): string {
   return chars.length > n ? `${chars.slice(0, n).join('')}…` : s
 }
 
-/**
- * 匯入結果:CSV/apkg/範本顯示在表單下方,分享的顯示在分享卡片裡,共用同一個樣子。
- * 不放 role=status:剛插進頁面的播報區 iOS VoiceOver 常常不唸,改由頁面上一直都在的那一塊唸(見 announce)
- */
-function SummaryView({ result, reveal = true }: { result: ImportResult; reveal?: boolean }) {
-  const { summary, deckId } = result
-  const ref = useRef<HTMLDivElement | null>(null)
-  // 手機螢幕短,結果常常出現在分頁列後面:捲進畫面。匯入跑完時使用者已經在填下一批(reveal 是 false)就不捲,
-  // 不把頁面從正在打字的地方拉走。看 summary 不看 result:result 是每次重繪時現組的
-  useEffect(() => {
-    if (reveal) ref.current?.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() })
-  }, [summary, reveal])
-  const { main, subs } = summaryTitle(summary)
-  return (
-    <div className="summary" ref={ref}>
-      {/* 整句包在同一個 span 裡:.summary-title 是 flex,分成好幾個子元素的話「，」前面多一段間距,窄螢幕還會被換到行首 */}
-      <p className={`summary-title${summary.imported === 0 ? ' none' : ''}`}>
-        {summary.imported > 0 && <CheckIcon size={18} />}
-        <span>{main}{subs.map((t) => <span className="summary-sub" key={t}>{t}</span>)}</span>
-      </p>
-      {summary.annotateSkipped
-        ? <p className="hint">沒連上字典，重音先空著；之後在牌組頁的「⋯」→「自動標註重音」補。</p>
-        : summary.annotated + summary.missed > 0 && (
-          <p className="hint">自動補上 {summary.annotated} 個字的重音{summary.missed > 0 && `（${summary.missed} 個查不到）`}</p>
-        )}
-      {summary.skipped.length > 0 && (
-        <details className="summary-skipped">
-          {/* Safari 的 summary 不一定吃 display: flex:箭頭和字包在裡面那層排 */}
-          <summary><span className="summary-toggle"><ChevronRightIcon size={14} />看跳過了哪些</span></summary>
-          {/* 只列前 10 筆:整副重匯時全列出來會生出上千個節點 */}
-          <ul>{summary.skipped.slice(0, 10).map((r, i) => (
-            <li key={i}><span lang="ja">{r.expression}{r.reading && `（${r.reading}）`}</span> — {r.meaning}</li>
-          ))}</ul>
-          {summary.skipped.length > 10 && (
-            <p className="hint">…還有 {summary.skipped.length - 10} 個沒列出</p>
-          )}
-        </details>
-      )}
-      <div className="btn-row">
-        <Link to={`/review/${deckId}`} className="btn">開始複習</Link>
-        <Link to={`/deck/${deckId}`} className="btn secondary">查看牌組</Link>
-      </div>
-    </div>
-  )
-}
-
 interface ShareCardProps {
+  code: string | null
   shared: SharedDeck | null; loadError: string; importError: string
   result: ImportResult | null; busy: boolean
   withReverse: boolean; onWithReverse: (v: boolean) => void; onImport: () => void
@@ -142,7 +78,7 @@ interface ShareCardProps {
 }
 
 /** 朋友分享的牌組:讀取中 → 內容與匯入鈕 → 匯入後在卡片裡直接顯示結果(按鈕收掉,不會重複匯入) */
-function ShareCard({ shared, loadError, importError, result, busy, withReverse, onWithReverse, onImport, onRetry, browserOnly, mergeInto }: ShareCardProps) {
+function ShareCard({ code, shared, loadError, importError, result, busy, withReverse, onWithReverse, onImport, onRetry, browserOnly, mergeInto }: ShareCardProps) {
   if (loadError !== '') {
     return (
       <div className="card share-card">
@@ -189,12 +125,17 @@ function ShareCard({ shared, loadError, importError, result, busy, withReverse, 
       )}
       {importError !== '' && <p className="err" role="alert">匯入失敗：{importError}</p>}
       {result !== null && <SummaryView result={result} />}
+      {SUPPORT_EMAIL !== '' && code !== null && (
+        <p className="hint share-report">
+          內容不妥或侵權？<a className="inline-link" href={mailto(SUPPORT_EMAIL, `字卡：檢舉分享的牌組 ${code}`, '（請簡單說明原因）\n')}>檢舉</a>
+        </p>
+      )}
     </div>
   )
 }
 
 /**
- * iPhone/Mac 的 Safari、Mac/Linux 的 Firefox、LINE 之類的內建瀏覽器,資料和另外裝的字卡 App 分開存:
+ * iPhone/Mac 的 Safari、LINE 之類的內建瀏覽器,資料和另外裝的字卡 App 分開存:
  * 在這裡匯入,App 裡看不到。收到連結的朋友多半還沒裝 App,所以按處境分開講,每種兩行以內;
  * 主要按鈕是「複製連結」,在這個瀏覽器匯入降成下面的次要按鈕
  * (判斷可能誤認,少數 Android 瀏覽器也用 WebView,所以不拿掉)。
@@ -240,11 +181,8 @@ export default function ImportPage() {
   const decks = useLiveQuery(async () => sortDecks(await db.decks.filter((d) => !d.deleted).toArray()), [])
   // 同名牌組在下拉選單裡分不出誰是誰,附上筆數當線索
   const noteCounts = useLiveQuery(async () => {
-    const counts = new Map<string, number>()
-    await db.notes.filter((n) => !n.deleted).each((n) => {
-      counts.set(n.deck_id, (counts.get(n.deck_id) ?? 0) + 1)
-    })
-    return counts
+    const ids = await db.decks.filter((d) => !d.deleted).primaryKeys()
+    return new Map(await Promise.all(ids.map(async (id) => [id, await liveNotesOf(id).count()] as const)))
   }, [])
   const [searchParams, setSearchParams] = useSearchParams()
   // 「牌組」右上的「+」各項直達對應的方式(?mode=templates / csv / apkg / share);沒指定就從範本開始
@@ -267,12 +205,13 @@ export default function ImportPage() {
   const autoTarget = useRef<string | null>(null)
   // 使用者在選單裡特地選了「建立新牌組」:照辦,不因為檔名和現有的牌組同名就改選那一副
   const pickedNew = useRef(false)
-  // 範本:目前在匯哪一份、結果屬於哪一份(結果顯示在那一份的卡片裡)
-  const [importingTemplate, setImportingTemplate] = useState<string | null>(null)
-  const [resultTemplate, setResultTemplate] = useState<string | null>(null)
+  // 選了幾次檔案(兩種各自算):還在讀的時候又選了另一個,前一個讀完就不算了
+  const picks = useRef({ csv: 0, apkg: 0 })
   const [fileName, setFileName] = useState('')
   const [newDeckName, setNewDeckName] = useState('')
   const [withReverse, setWithReverse] = useState(false)
+  // 接著 Anki 的進度背。預設關:別人給的牌組可能帶著他的進度,沒注意到就接過來的話,一堆字會排到好幾個月後才出現
+  const [withProgress, setWithProgress] = useState(false)
   const [summary, setSummary] = useState<Summary | null>(null)
   // 最近一次匯入寫進哪副牌組 —— 摘要裡給「開始複習/查看牌組」的直達連結
   const [lastDeckId, setLastDeckId] = useState<string | null>(null)
@@ -285,21 +224,15 @@ export default function ImportPage() {
   const formChanged = () => { formGen.current++; setGoDone(false) }
   const [busy, runBusy] = useBusy()
   const [errMsg, setErrMsg] = useState('')
-  // 範本匯入失敗時,錯誤顯示在按下去的那張卡片裡:放在整頁最下面的話手機上在畫面外,看起來像按了沒反應
-  const [failedTemplate, setFailedTemplate] = useState<string | null>(null)
-  // 匯入結果由一塊一直都在的播報區唸(和 useToast 同一個做法)。先清空再寫:同一句話也會再唸一次
-  const [announcement, setAnnouncement] = useState('')
-  const announceTimer = useRef(0)
-  useEffect(() => () => clearTimeout(announceTimer.current), [])
-  const announce = (text: string) => {
-    clearTimeout(announceTimer.current)
-    setAnnouncement('')
-    announceTimer.current = window.setTimeout(() => setAnnouncement(text), 100)
-  }
+  // 匯入結果由一塊一直都在的播報區唸。兩種畫面(分享連結專用頁、一般匯入頁)都要放
+  const { node: liveRegion, announce } = useAnnouncer()
   // 非同步的步驟(解析 apkg、匯入)跑完時,要看「現在」的目標與名稱,不是開始那一刻的
   const latest = useRef({ deckId, newDeckName, decks })
   latest.current = { deckId, newDeckName, decks }
 
+  // 表格的內容二選一:Excel 檔的工作表,或是文字(CSV 檔、貼上的)
+  const [sheets, setSheets] = useState<Sheet[]>([])
+  const [sheet, setSheet] = useState(0)
   const [text, setText] = useState('')
   // 選的檔案不是 UTF-8(Excel 的 Big5 / Shift_JIS)時的說明
   const [encodingNote, setEncodingNote] = useState('')
@@ -309,9 +242,14 @@ export default function ImportPage() {
   const [hasHeader, setHasHeader] = useState(false)
 
   const [apkg, setApkg] = useState<ApkgParse | null>(null)
+  // 檔案裡的哪一副牌組、哪一種筆記類型(空的 = 這副裡最多的那種)
+  const [apkgDeck, setApkgDeck] = useState('')
   const [notetypeId, setNotetypeId] = useState('')
-  const [apkgMapping, setApkgMapping] = useState<ApkgMapping | null>(null)
-  const [parsing, setParsing] = useState(false)
+  // 調過的欄位對應,一種筆記類型記一份:換一副牌組再匯入,不用重調
+  const [apkgMappings, setApkgMappings] = useState<Record<string, ApkgMapping>>({})
+  const [reading, setReading] = useState({ csv: false, apkg: false })
+  // 選的檔案讀不了的原因:放在選檔按鈕下面。匯入失敗的(errMsg)在最底下,和「匯入」放一起
+  const [fileErr, setFileErr] = useState('')
 
   // 分享:從連結打開(/import?share=code)是專用頁;在 App 裡則是「分享連結」分頁貼上
   const linkParam = searchParams.get('share')
@@ -346,14 +284,15 @@ export default function ImportPage() {
       .then((d) => { if (!cancelled) setShared(d) })
       .catch((e: unknown) => {
         if (cancelled) return
-        setShareLoadErr(errText(e))
+        setShareLoadErr(errorText(e))
         setShareLoadRetryable(!(e instanceof ShareNotFoundError))
       })
     return () => { cancelled = true }
   }, [activeShareCode, linkMode, loadNonce])
   // 提醒只在「從瀏覽器打開連結、而且這個瀏覽器的資料和 App 分開」時出現
   const showBrowserNotice = linkMode && typeof navigator !== 'undefined'
-    && !isStandaloneApp() && storageSeparateFromApp(navigator.userAgent, navigator.maxTouchPoints ?? 0, isTouchDevice())
+    && !isStandaloneApp() && storageSeparateFromApp(navigator.userAgent, navigator.maxTouchPoints ?? 0)
+  const appElsewhere = typeof navigator !== 'undefined' && cannotInstallApp(navigator.userAgent, isTouchDevice())
   const inAppBrowser = typeof navigator !== 'undefined' && isInAppBrowser(navigator.userAgent, navigator.maxTouchPoints ?? 0)
 
   const loadPasted = () => {
@@ -364,30 +303,42 @@ export default function ImportPage() {
     setLoadNonce((n) => n + 1)
   }
 
-  const rows = useMemo(() => (text.trim() ? parseCsv(text) : []), [text])
+  const rows = useMemo(
+    () => skipTitles(sheets.length > 0 ? sheets[sheet].rows : text.trim() ? parseCsv(text) : []), [sheets, sheet, text])
   const dataRows = hasHeader ? rows.slice(1) : rows
   const csvParsed = mapping ? mapRows(dataRows, mapping) : []
 
-  const notetype = apkg?.notetypes.find((t) => t.id === notetypeId) ?? null
+  const apkgDecks = useMemo(() => decksIn(apkg?.notes ?? []), [apkg])
+  const deckNotes = useMemo(() => apkg?.notes.filter((n) => inDeck(n, apkgDeck)) ?? [], [apkg, apkgDeck])
+  const notetypes = useMemo(() => notetypesIn(apkg?.notetypes ?? [], deckNotes), [apkg, deckNotes])
+  const notetype = notetypes.find((t) => t.id === notetypeId) ?? notetypes[0] ?? null
+  const apkgMapping = useMemo(
+    () => (notetype === null ? null : apkgMappings[notetype.id] ?? autoMapFields(notetype.fieldNames)), [notetype, apkgMappings])
   const apkgParsed = useMemo(
-    () => (apkg && apkgMapping ? mapApkgNotes(apkg.notes.filter((n) => n.notetypeId === notetypeId), apkgMapping) : []),
-    [apkg, notetypeId, apkgMapping],
+    () => (notetype && apkgMapping ? mapApkgNotes(deckNotes.filter((n) => n.notetypeId === notetype.id), apkgMapping) : []),
+    [deckNotes, notetype, apkgMapping],
   )
-  const otherNoteCount = apkg ? apkg.notes.length - (notetype?.noteCount ?? 0) : 0
+  const otherNoteCount = deckNotes.length - (notetype?.noteCount ?? 0)
   // 缺單字或意思的列不會匯入:預覽下方明講幾列,不要默默少掉
   const sourceCount = mode === 'csv' ? dataRows.length : (notetype?.noteCount ?? 0)
   // 有一格超過 MAX_FIELD_CHARS 字的列另外算(多半是少了一個引號,後面整段被當成同一格),不要說成「缺少單字或意思」
-  const isTooLong = (r: string[]) => mapping !== null && [mapping.expression, mapping.reading, mapping.meaning]
+  const isTooLong = (r: string[]) => mapping !== null
+    && [mapping.expression, mapping.reading, mapping.meaning, mapping.example, mapping.exampleTranslation]
     .some((i) => i !== null && (r[i] ?? '').trim().length > MAX_FIELD_CHARS)
   const tooLong = mode === 'csv' ? dataRows.filter(isTooLong).length : 0
 
   const parsed = mode === 'csv' ? csvParsed : apkgParsed
+  // 檔案裡有幾個字在 Anki 背過(匯出時勾了「包含排程資訊」才有)。同一個字有兩份的算一個,和匯入的結果對得上
+  const learned = mode === 'apkg' ? new Set(apkgParsed.flatMap((r) => (r.progress?.forward ? [noteKey(r.expression, r.reading)] : []))).size : 0
   const activeMapping: CsvMapping | ApkgMapping | null = mode === 'csv' ? mapping : apkgMapping
-  const fieldOptions = mode === 'csv' ? (rows[0] ?? []) : mode === 'apkg' ? (notetype?.fieldNames ?? []) : []
+  const fieldOptions = mode === 'csv' ? columnExamples(rows) : mode === 'apkg' ? (notetype?.fieldNames ?? []) : []
   const labels = FIELD_LABELS
+  const hasExample = activeMapping !== null && (activeMapping.example !== null || activeMapping.exampleTranslation !== null)
   // 每一列都只有一欄(沒有逗號或 Tab):欄位對應選不出「意思」,改講清楚檔案要長什麼樣子。
   // 看每一列,不只看第一列:第一列可能是只有一格的標題,底下才是好幾欄的資料
   const oneColumn = mode === 'csv' && rows.length > 0 && rows.every((r) => r.length < 2)
+  // 引號、換行的問題只有文字檔才有;Excel 的一格本來就可以好幾行
+  const fromExcel = mode === 'csv' && sheets.length > 0
 
   // 預覽底下的說明,有幾句接幾句
   const missing = sourceCount - parsed.length - tooLong
@@ -401,10 +352,11 @@ export default function ImportPage() {
         ? `有 ${missing} 列缺少單字或意思${missingLabel ? `（${missing > 1 ? '例如' : ''}「${clip(missingLabel, 12)}」那一列）` : ''}，不會匯入。`
         : `有 ${missing} 個缺少單字或意思，不會匯入。`,
     tooLong > 0
-      ? `有 ${tooLong} 列某一格超過 ${MAX_FIELD_CHARS.toLocaleString()} 字（多半是少了一個引號，後面整段被當成同一格），不會匯入。` : '',
+      ? `有 ${tooLong} 列某一格超過 ${MAX_FIELD_CHARS.toLocaleString()} 字${fromExcel ? '' : '（多半是少了一個引號，後面整段被當成同一格）'}，不會匯入。` : '',
     // 少了引號但還沒長到 MAX_FIELD_CHARS:後面幾列默默併成一格,字數變少卻沒有任何說明。
-    // 只提醒不擋:意思本來就可以分好幾行
-    mode === 'csv' && csvParsed.some((r) => r.expression.includes('\n') || r.reading.includes('\n') || r.meaning.includes('\n'))
+    // 只提醒不擋:意思本來就可以分好幾行。例句分行更常見,行數多到不像例句才提
+    mode === 'csv' && !fromExcel && csvParsed.some((r) => r.expression.includes('\n') || r.reading.includes('\n') || r.meaning.includes('\n')
+      || r.example.split('\n').length > MAX_EXAMPLE_LINES)
       ? '有一格裡面有換行。如果預覽的字數比你的表少，多半是少了一個引號，後面幾列被併進同一格了。' : '',
     // 放在這裡不放標題:標題是一個區段名稱,寫成一整句會換成兩行
     mode === 'apkg' && otherNoteCount > 0 ? `另有 ${otherNoteCount} 個屬於其他筆記類型，不會匯入。` : '',
@@ -417,8 +369,10 @@ export default function ImportPage() {
     setMode(next)
     setSummary(null)
     setErrMsg('')
+    setFileErr('')
     setFileName('')
-    // 目標牌組回到打開這頁時的樣子:剛匯入的範本不該變成 CSV 的目標,上一個檔案自動填的名稱也清掉
+    if (sheets.length > 0) { setSheets([]); mapColumns([]) }
+    // 目標牌組回到打開這頁時的樣子:剛匯入的 CSV 不該變成 Anki 牌組的目標,上一個檔案自動填的名稱也清掉
     setDeckId(initialDeck.current ?? 'new')
     autoTarget.current = null
     pickedNew.current = false
@@ -429,7 +383,7 @@ export default function ImportPage() {
   }
 
   /**
-   * CSV/apkg/範本的結果顯示在表單下方,目標牌組切到剛匯入的那副。
+   * CSV/apkg 的結果顯示在表單下方,目標牌組切到剛匯入的那副。
    * fresh 是 false:匯入途中使用者改了表單,摘要照樣顯示,但不捲過去,「匯入」也不退成次要
    */
   const showResult = (r: ImportResult, fresh = true) => {
@@ -444,23 +398,36 @@ export default function ImportPage() {
     setErrMsg('')
   }
 
-  const onTextLoaded = (t: string) => {
+  /** 換了一份表格(檔案、工作表、貼上的字):重新對應欄位 */
+  const mapColumns = (table: string[][]) => {
     formChanged()
-    setText(t)
     setSummary(null)
-    const first = parseCsv(t)[0]
-    if (!first) { setMapping(null); firstRowKey.current = ''; return }
-    const key = JSON.stringify(first)
+    setFileErr('')
+    const top = skipTitles(table)
+    if (top.length === 0) { setMapping(null); firstRowKey.current = ''; return }
+    const key = JSON.stringify(top[0])
     if (key === firstRowKey.current) return
     firstRowKey.current = key
-    const auto = autoMapHeaders(first)
+    const auto = autoMapHeaders(top[0])
+    const width = columnExamples(top).length
     setMapping(auto ?? {
       expression: 0,
-      reading: first.length > 2 ? 1 : null,
-      meaning: first.length > 2 ? 2 : 1,
-      accent: null,
+      reading: width > 2 ? 1 : null,
+      meaning: width > 2 ? 2 : 1,
+      accent: null, example: null, exampleTranslation: null,
     })
     setHasHeader(auto !== null)
+  }
+  const onTextLoaded = (t: string) => {
+    setText(t)
+    setSheets([])
+    mapColumns(t.trim() ? parseCsv(t) : [])
+  }
+  const onSheet = (all: Sheet[], i: number) => {
+    setText('')
+    setSheets(all)
+    setSheet(i)
+    mapColumns(all[i].rows)
   }
 
   /**
@@ -488,108 +455,92 @@ export default function ImportPage() {
     setDeckId(same?.id ?? 'new')
   }
 
+  const onTableFile = async (file: File) => {
+    // 讀檔之前就算表單改了:匯入剛好在讀檔的空檔跑完,不能把目標切回上一副
+    formChanged()
+    setErrMsg('')
+    setFileErr('')
+    // 小的檔案一眨眼就好,不要閃一下「解析中」讓版面跳動
+    setReading((r) => ({ ...r, csv: file.size > 500_000 }))
+    const pick = ++picks.current.csv
+    const current = () => pick === picks.current.csv && modeRef.current === 'csv'
+    try {
+      const all = await readExcel(file)
+      const plain = all === null ? decodeCsvBytes(await file.arrayBuffer()) : null
+      if (!current()) return
+      // 圖片、PDF 之類的不是文字
+      if (plain?.text.includes('\0')) throw new Error('讀不懂這個檔案。請選 Excel（.xlsx）、CSV 或文字檔')
+      setFileName(file.name)
+      applyFileName(file.name.replace(/\.(xlsx|xlsm|csv|tsv|txt)$/i, ''))
+      // Excel 存的 CSV 常是 Big5 / Shift_JIS / UTF-16:自動認出來,並說一聲
+      setEncodingNote(plain === null ? '' : describeEncoding(plain.encoding))
+      if (all !== null) onSheet(all, firstSheet(all))
+      else if (plain !== null) onTextLoaded(plain.text)
+    } catch (e) {
+      // 讀不到(還在雲端硬碟、選完又刪掉了)或選錯檔案:原本那份留著,檔名也不換
+      if (current()) setFileErr(errorText(e))
+    } finally {
+      if (pick === picks.current.csv) setReading((r) => ({ ...r, csv: false }))
+    }
+  }
+
   const onApkgFile = async (file: File) => {
     formChanged()
     setSummary(null)
     setErrMsg('')
+    setFileErr('')
     setApkg(null)
-    if (file.size > MAX_APKG_BYTES) {
-      setErrMsg(`檔案太大（${(file.size / 1024 / 1024).toFixed(0)} MB），目前上限 60 MB`)
-      return
-    }
-    setParsing(true)
+    setFileName(file.name)
+    setReading((r) => ({ ...r, apkg: true }))
+    const pick = ++picks.current.apkg
+    const current = () => pick === picks.current.apkg
     try {
-      const result = await parseApkg(new Uint8Array(await file.arrayBuffer()))
-      if (result.notetypes.length === 0) throw new Error('這副牌組裡沒有可以匯入的單字')
+      const result = await parseApkg(file)
+      if (!current()) return
+      if (result.notes.length === 0) throw new Error('這副牌組裡沒有可以匯入的單字')
       setApkg(result)
-      selectNotetype(result, result.notetypes[0].id)
-      // 解析可能好幾秒:這段期間換到別的分頁,就不去動那一頁的目標與名稱
-      if (modeRef.current === 'apkg') applyFileName(result.deckName || file.name.replace(/\.(apkg|colpkg)$/i, ''))
+      setApkgMappings({})
+      // 整個收藏(.colpkg)是自己的備份,不會是別人給的:進度預設接著
+      setWithProgress(/\.colpkg$/i.test(file.name))
+      // 字最多的那一副(連底下的):Anki 的「檔案 → 匯出」預設是所有牌組一起,英文、地理也在裡面,不能混成一副
+      const main = decksIn(result.notes).reduce((a, b) => (b.noteCount > a.noteCount ? b : a), { name: '', noteCount: 0 })
+      selectApkgDeck(main.name, file.name.replace(/\.(apkg|colpkg)$/i, ''))
     } catch (e) {
-      setErrMsg(e instanceof Error ? e.message : String(e))
+      if (current() && modeRef.current === 'apkg') setFileErr(errorText(e))
     } finally {
-      setParsing(false)
+      if (current()) setReading((r) => ({ ...r, apkg: false }))
     }
   }
 
-  const selectNotetype = (source: ApkgParse, id: string) => {
-    setNotetypeId(id)
-    const t = source.notetypes.find((n) => n.id === id)
-    setApkgMapping(autoMapFields(t?.fieldNames ?? []))
+  /** 選檔案裡的一副牌組:目標跟著換成同名的那副。fallback:看不出牌組名時用的名字 */
+  const selectApkgDeck = (name: string, fallback = name) => {
+    setApkgDeck(name)
+    setNotetypeId('')
+    // 解析可能好幾秒:這段期間換到別的分頁,就不去動那一頁的目標與名稱
+    if (modeRef.current === 'apkg') applyFileName(name || fallback)
   }
 
   const setMappingField = (field: MappingField, value: number | null) => {
     formChanged()
     if (mode === 'csv') setMapping((m) => (m ? { ...m, [field]: value } : m))
-    else setApkgMapping((m) => (m ? { ...m, [field]: value } : m))
+    else if (notetype && apkgMapping) setApkgMappings((m) => ({ ...m, [notetype.id]: { ...apkgMapping, [field]: value } }))
   }
 
-  /** 去重 → 自動標重音(離線或失敗照常匯入) → 寫入 → 回傳摘要;CSV/apkg/範本/分享共用 */
-  /**
-   * 匯入到一副牌組。target:已有的 id / 「以名字找到或新建」(範本、分享)/ 一定新建(CSV、Anki 選了「建立新牌組」)。
-   * 先查字典補重音(可能好幾秒),查完才碰資料庫:找/建牌組、去重、寫入全在同一個交易裡。
-   * 以前是先建好牌組再查字典 —— 那幾秒範本卡已經顯示「已經加入過了」,換頁回來再按「補上新字」,
-   * 兩次匯入都拿空的牌組去重,每個字就進來兩次。
-   */
-  const importParsed = async (
-    target: { id: string } | { name: string } | { newName: string }, parsedRows: ParsedRow[], otherSkipped: number,
-  ): Promise<ImportResult> => {
-    // 先大略去重,只查真的要新增的字
-    const knownId = 'id' in target ? target.id
-      : 'name' in target ? (await db.decks.filter((d) => !d.deleted && d.name === target.name).first())?.id
-      : undefined
-    const before = knownId === undefined ? []
-      : await db.notes.where('deck_id').equals(knownId).filter((n) => !n.deleted).toArray()
-    const candidates = dedupeRows(parsedRows, new Set(before.map((n) => noteKey(n.expression, n.reading)))).toImport
-
-    let filled = candidates
-    let annotated = 0, missed = 0, annotateSkipped = false
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      annotateSkipped = true
-    } else {
-      try {
-        const res = await fillMissingAccents(candidates)
-        filled = res.rows; annotated = res.filled; missed = res.missed
-      } catch {
-        annotateSkipped = true
-      }
-    }
-
-    let targetId = ''
-    let created = 0
-    let skipped: ParsedRow[] = []
-    await db.transaction('rw', [db.decks, db.notes, db.cards], async () => {
-      if ('id' in target) {
-        // 選好之後牌組才被刪掉(別的分頁、同步拉下來的刪除):寫進去的字會跟著看不到,還以為匯入成功
-        const d = await db.decks.get(target.id)
-        if (d === undefined || d.deleted) throw new Error('這副牌組已經刪除了，請重新選擇')
-      }
-      targetId = 'id' in target ? target.id
-        : 'name' in target
-          ? (await db.decks.filter((d) => !d.deleted && d.name === target.name).first())?.id ?? (await createDeck(target.name)).id
-          : (await createDeck(target.newName)).id
-      // 交易裡再比一次:查字典那幾秒內,別的匯入可能已經寫進同一副
-      const existing = await db.notes.where('deck_id').equals(targetId).filter((n) => !n.deleted).toArray()
-      const result = dedupeRows(filled, new Set(existing.map((n) => noteKey(n.expression, n.reading))))
-      skipped = [...dedupeRows(parsedRows, new Set(before.map((n) => noteKey(n.expression, n.reading)))).skipped, ...result.skipped]
-      await createNotes(targetId, result.toImport.map((r) => ({ ...r, reversed: withReverse })))
-      created = result.toImport.length
-    })
+  /** 去重、補重音、寫入、補例句都在 importRows(CSV/apkg/範本/分享共用);這裡只管摘要與同步(範本的見 TemplatePicker) */
+  const importParsed = async (target: ImportTarget, parsedRows: ParsedRow[], otherSkipped: number): Promise<ImportResult> => {
+    const { summary, deckId } = await importRows(target, parsedRows, withReverse)
     requestSync() // 匯入完成就推上雲端,不用等下次複習結束
-    return {
-      summary: { imported: created, skipped, annotated, missed, annotateSkipped, otherSkipped },
-      deckId: targetId,
-    }
+    return { summary: { ...summary, otherSkipped }, deckId }
   }
 
-  /** 包住 busy 與錯誤處理;所有匯入入口共用,失敗一律把摘要清掉再顯示訊息 */
+  /** 包住 busy 與錯誤處理:失敗一律把摘要清掉再顯示訊息 */
   const runImport = (fn: () => Promise<void>) => void runBusy(async () => {
     try {
       await fn()
     } catch (e) {
       setSummary(null)
       // 「匯入失敗」只加在真的匯入時:選了檔案卻讀不出來(onApkgFile)還沒開始匯入,訊息本身就講清楚了
-      setErrMsg(`匯入失敗：${e instanceof Error ? e.message : String(e)}`)
+      setErrMsg(`匯入失敗：${errorText(e)}`)
     }
   })
 
@@ -603,7 +554,9 @@ export default function ImportPage() {
     const pageTarget = wasNew || deckId === autoTarget.current
     runImport(async () => {
       // 新牌組也等查完重音才在交易裡建:不會先冒出一副空牌組
-      const r = await importParsed(wasNew ? { newName } : { id: deckId }, parsed, mode === 'apkg' ? otherNoteCount : 0)
+      // 一個都沒背過的(畫面上也不會問要不要接進度):暫停也不帶過來,不然整副都不出現,又看不出為什麼
+      const rows = withProgress && learned > 0 ? parsed : parsed.map((p) => ({ ...p, progress: undefined }))
+      const r = await importParsed(wasNew ? { newName } : { id: deckId }, rows, mode === 'apkg' ? otherNoteCount : 0)
       if (modeRef.current !== startMode) return
       // 匯入途中換了檔案、目標或名稱:只回報結果,目標和名稱留給下一批。只改了內容或欄位對應(修錯字、多加一列)、
       // 目標還是同名的新牌組的話照樣切到剛建好的那副 —— 不然再按一次「匯入」會多一副同名的,每個字兩份
@@ -626,38 +579,6 @@ export default function ImportPage() {
     })
   }
 
-  /** 匯入到「以名字找到或新建」的牌組;範本與分享共用 */
-  const importNamed = (name: string, parsedRows: ParsedRow[]): Promise<ImportResult> =>
-    importParsed({ name }, parsedRows, 0)
-
-  // csv 本體是動態 import 進來的,整段(含下載)都在 busy 內,免得下載期間又被按一次
-  const importTemplate = (t: DeckTemplate) => runImport(async () => {
-    setImportingTemplate(t.id)
-    setResultTemplate(null)
-    setFailedTemplate(null)
-    try {
-      let csv: string
-      try {
-        csv = await t.loadCsv()
-      } catch {
-        throw new Error('範本資料載入失敗，請重新整理後再試')
-      }
-      const tRows = parseCsv(csv)
-      const tMapping = autoMapHeaders(tRows[0])
-      if (!tMapping) throw new Error('範本表頭無法解析')
-      const r = await importNamed(t.name, mapRows(tRows.slice(1), tMapping))
-      if (modeRef.current !== 'templates') return
-      showResult(r)
-      setResultTemplate(t.id)
-    } catch (e) {
-      // 訊息照樣由 runImport 寫進 errMsg,這裡只記下是哪一張卡片
-      setFailedTemplate(t.id)
-      throw e
-    } finally {
-      setImportingTemplate(null)
-    }
-  })
-
   /** 分享的牌組匯入到同名牌組(沒有就建),結果顯示在分享卡片裡;匯入一次後按鈕就收掉 */
   const importShared = () => {
     if (shared === null || shareResult !== null) return
@@ -665,14 +586,14 @@ export default function ImportPage() {
     void runBusy(async () => {
       try {
         setShareImportErr('')
-        const r = await importNamed(shared.name, shared.rows)
+        const r = await importParsed({ name: shared.name }, shared.rows, 0)
         // 匯入要查字典,可能好幾秒;這段期間若換成別的分享,結果不能掛到新卡片上
         if (gen === shareGen.current) {
           setShareResult(r)
           announce(summaryText(r.summary))
         }
       } catch (e) {
-        if (gen === shareGen.current) setShareImportErr(errText(e))
+        if (gen === shareGen.current) setShareImportErr(errorText(e))
       }
     })
   }
@@ -689,11 +610,9 @@ export default function ImportPage() {
 
   if (!decks) return <Loading />
 
-  // 兩種畫面(分享連結專用頁、一般匯入頁)都要放,而且一直掛著、只換字
-  const liveRegion = <p className="visually-hidden" aria-live="polite">{announcement}</p>
   const sameNameDeck = shared === null ? undefined : decks.find((d) => d.name === shared.name)
   const shareCard = (
-    <ShareCard shared={shared} loadError={shareLoadErr} importError={shareImportErr} result={shareResult}
+    <ShareCard code={activeShareCode} shared={shared} loadError={shareLoadErr} importError={shareImportErr} result={shareResult}
       busy={busy} withReverse={withReverse} onWithReverse={setWithReverse} onImport={importShared}
       onRetry={shareLoadRetryable ? () => setLoadNonce((n) => n + 1) : undefined} browserOnly={showBrowserNotice}
       mergeInto={sameNameDeck === undefined ? undefined : { name: sameNameDeck.name, words: noteCounts?.get(sameNameDeck.id) ?? 0 }} />
@@ -707,7 +626,10 @@ export default function ImportPage() {
         <div className="import-body">
           {showBrowserNotice && <BrowserNotice inApp={inAppBrowser} />}
           {shareCard}
-          <p className="import-alt"><Link to="/import" className="link">改用範本、CSV 或 Anki 牌組匯入</Link></p>
+          {appElsewhere && shared !== null && shareResult === null && (
+            <p className="hint">已經在別的瀏覽器裝了字卡 App？打開那個 App →「＋」→「貼上分享連結」。在這裡匯入的，那邊看不到。</p>
+          )}
+          <p className="import-alt"><Link to="/import" className="link">改用範本、Excel、CSV 或 Anki 牌組匯入</Link></p>
         </div>
         {liveRegion}
       </>
@@ -762,52 +684,7 @@ export default function ImportPage() {
       </div>
 
       <div className="import-body">
-        {mode === 'templates' && (
-          <>
-            <p className="import-intro">挑一副開始。每天只會出 20 張新卡，其他照複習排程出現；重音會自動標好。</p>
-            {reverseToggle}
-            <div className="template-list">
-              {DECK_TEMPLATES.map((t) => {
-                const added = decks.find((d) => d.name === t.name)
-                return (
-                  <div className="card template-card" key={t.id}>
-                    <div className="template-head">
-                      <b className="template-name">{t.name}</b>
-                      <span className="template-count">{t.count.toLocaleString()} 個字</span>
-                    </div>
-                    <p className="template-desc">{t.description}</p>
-                    <p className="template-preview" lang="ja">{t.preview}</p>
-                    {/* 一口氣看到上千個字會以為要全部背完:講清楚每天的量與大概多久 */}
-                    <p className="template-pace">
-                      {withReverse ? '每天 20 張新卡（正、反向各算一張）' : '每天 20 個新字'}，約 {Math.ceil((t.count * (withReverse ? 2 : 1)) / 20)} 天學完新字
-                    </p>
-                    {resultTemplate === t.id && summary && lastDeckId !== null ? (
-                      <SummaryView result={{ summary, deckId: lastDeckId }} />
-                    ) : added !== undefined ? (
-                      <>
-                        <p className="template-added"><CheckIcon size={16} />已經加入過了</p>
-                        {/* 實心主色一個畫面只放一顆:留給還沒加入的範本的「加入這副牌組」,已經加入過的退一階 */}
-                        <div className="btn-row">
-                          <Link to={`/deck/${added.id}`} className="btn tinted">打開牌組</Link>
-                          <button className="btn secondary" disabled={busy} aria-busy={importingTemplate === t.id} onClick={() => importTemplate(t)}>
-                            {importingTemplate === t.id && <span className="spinner" aria-hidden="true" />}
-                            {importingTemplate === t.id ? '匯入中…' : '補上新字'}
-                          </button>
-                        </div>
-                      </>
-                    ) : (
-                      <button className="btn lg" disabled={busy} aria-busy={importingTemplate === t.id} onClick={() => importTemplate(t)}>
-                        {importingTemplate === t.id && <span className="spinner" aria-hidden="true" />}
-                        {importingTemplate === t.id ? IMPORTING_LABEL : '加入這副牌組'}
-                      </button>
-                    )}
-                    {failedTemplate === t.id && errMsg !== '' && <p className="err" role="alert">{errMsg}</p>}
-                  </div>
-                )
-              })}
-            </div>
-          </>
-        )}
+        {mode === 'templates' && <TemplatePicker decks={decks} busy={busy} runBusy={runBusy} />}
 
         {mode === 'share' && (
           <>
@@ -825,54 +702,74 @@ export default function ImportPage() {
         {(mode === 'csv' || mode === 'apkg') && (
           <>
             {mode === 'csv' ? (
-              <p className="import-intro">一列一個字：單字、讀音、意思（重音可有可無）。第一列可以是表頭，欄位會自動對應。</p>
+              <p className="import-intro">選 Excel（.xlsx）或 CSV 檔，一列一個字：單字、讀音、意思，重音和例句可有可無。第一列可以是表頭，欄位會自動對應。</p>
             ) : (
-              <p className="import-intro">讀 Anki / AnkiWeb 的 .apkg。只拿文字；進度、圖片、音檔不帶，全部當新卡重排。</p>
+              <p className="import-intro">讀 Anki 匯出的 .apkg 或 .colpkg，圖片和音檔不帶。要接著原本的進度背，匯出 .apkg 時勾「包含排程資訊」。</p>
             )}
             <div className="file-row">
               <label className="file-pick">
-                {/* Excel 的「Unicode 文字」存成 .txt(tab 分隔),也一起收 */}
-                <input type="file" accept={mode === 'csv' ? '.csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain' : '.apkg,.colpkg'}
-                  onChange={async (e) => {
+                {/* 手機的選檔案畫面不看副檔名,看檔案類型,而它不認得 .apkg:限制的話可能整排變灰、選不到。選錯檔案讀的時候會說 */}
+                {/* .xls、.numbers、.ods 讀不了,但是選得到才看得到要怎麼轉存;灰掉的話只會以為 App 壞了 */}
+                <input type="file" accept={mode === 'csv' ? TABLE_FILES : isTouchDevice() ? undefined : '.apkg,.colpkg'}
+                  onChange={(e) => {
                     const f = e.target.files?.[0]
                     e.target.value = '' // 清掉選檔紀錄,否則選同一個檔案第二次不會觸發
-                    if (!f) return
-                    setFileName(f.name)
-                    if (mode === 'apkg') { void onApkgFile(f); return }
-                    // 讀檔之前就算表單改了:匯入剛好在讀檔的空檔跑完,不能把目標切回上一副
-                    formChanged()
-                    applyFileName(f.name.replace(/\.(csv|tsv|txt)$/i, ''))
-                    // Excel 存的 CSV 常是 Big5 / Shift_JIS / UTF-16:自動認出來,並說一聲
-                    const { text: decoded, encoding } = decodeCsvBytes(await f.arrayBuffer())
-                    setEncodingNote(describeEncoding(encoding))
-                    onTextLoaded(decoded)
+                    if (f) void (mode === 'apkg' ? onApkgFile(f) : onTableFile(f))
                   }} />
                 <span className="btn tinted">{mode === 'csv' ? <FileIcon size={18} /> : <UploadIcon size={18} />}
-                  選擇{mode === 'csv' ? ' CSV ' : ' .apkg '}檔</span>
+                  選擇{mode === 'csv' ? ' Excel 或 CSV ' : ' Anki '}檔</span>
               </label>
               {fileName !== '' && <span className="file-name">{fileName}</span>}
             </div>
+            {fileErr !== '' && <p className="err" role="alert">{fileErr}</p>}
+            {reading[mode] && <p className="hint import-status" role="status"><span className="spinner" aria-hidden="true" />解析中…</p>}
             {mode === 'csv' && encodingNote !== '' && fileName !== '' && <p className="hint">{encodingNote}</p>}
-            {mode === 'csv' && (
-              <textarea rows={5} placeholder={`或直接貼上 CSV 內容，例如：\n${CSV_EXAMPLE}`} value={text}
-                aria-label="CSV 內容" aria-describedby={oneColumn ? 'csv-one-column' : undefined}
+            {/* 選了 Excel 檔就收起來,不要一個空的框夾在檔案和工作表中間;換個分頁再回來就能貼上 */}
+            {mode === 'csv' && !fromExcel && (
+              <textarea rows={5} placeholder={`或直接貼上（從試算表複製也可以）：\n${CSV_EXAMPLE}`} value={text}
+                aria-label="貼上單字表" aria-describedby={oneColumn ? 'csv-one-column' : undefined}
                 onChange={(e) => { setFileName(''); onTextLoaded(e.target.value) }} />
             )}
             {/* 不用 role=alert:一邊在上面打第一列,一邊每打一個字就被大聲打斷。
                 手打的第一列還沒打完(只有一列、不是選的檔案)用灰色說明,不用紅字:還沒打到逗號不算打錯。
                 也不藏起來:用注音鍵盤的全形「，」打的那一列同樣只有一欄,要有一句話說為什麼沒有預覽 */}
             {oneColumn && (
-              <p className={rows.length > 1 || fileName !== '' ? 'err' : 'hint'} id="csv-one-column">每一列只讀到一欄。至少要有單字和意思兩欄，中間用逗號或 Tab 分開，例如：{CSV_EXAMPLE}</p>
+              <p className={rows.length > 1 || fileName !== '' ? 'err' : 'hint'} id="csv-one-column">{fromExcel
+                ? '這張工作表只有一欄。至少要有單字和意思兩欄，一欄放一種。'
+                : `每一列只讀到一欄。至少要有單字和意思兩欄，中間用逗號或 Tab 分開，例如：${CSV_EXAMPLE}`}</p>
             )}
-            {mode === 'apkg' && parsing && <p className="hint import-status" role="status"><span className="spinner" aria-hidden="true" />解析中…</p>}
-            {mode === 'apkg' && apkg && apkg.notetypes.length > 1 && (
-              <ListSection header="筆記類型" footer="Anki 牌組裡有好幾種筆記類型，一次匯入一種。">
+            {mode === 'apkg' && (apkgDecks.length > 1 || notetypes.length > 1) && (
+              <ListSection header="檔案裡的哪些字" footer={[
+                apkgDecks.length > 1 ? '一次匯入一副牌組；選上一層的，底下的也一起。' : '',
+                notetypes.length > 1 ? '裡面有好幾種筆記類型，一次匯入一種。' : '',
+              ].join('')}>
+                {apkgDecks.length > 1 && (
+                  <label className="row">
+                    <span className="row-main"><span className="row-title">牌組</span></span>
+                    <select className="row-select" aria-label="要匯入的牌組" value={apkgDeck}
+                      onChange={(e) => { formChanged(); selectApkgDeck(e.target.value) }}>
+                      {apkgDecks.map((d) => <option key={d.name} value={d.name}>{d.name}（{d.noteCount} 個）</option>)}
+                    </select>
+                  </label>
+                )}
+                {notetypes.length > 1 && (
+                  <label className="row">
+                    <span className="row-main"><span className="row-title">筆記類型</span></span>
+                    <select className="row-select" aria-label="要匯入的筆記類型" value={notetype?.id ?? ''}
+                      onChange={(e) => { formChanged(); setNotetypeId(e.target.value) }}>
+                      {notetypes.map((t) => <option key={t.id} value={t.id}>{t.name}（{t.noteCount} 個）</option>)}
+                    </select>
+                  </label>
+                )}
+              </ListSection>
+            )}
+
+            {fromExcel && sheets.length > 1 && (
+              <ListSection footer="一次匯入一張。匯完一張再選下一張，會加進同一副牌組。">
                 <label className="row">
-                  <span className="row-main"><span className="row-title">要匯入的類型</span></span>
-                  <select className="row-select" value={notetypeId} onChange={(e) => { formChanged(); selectNotetype(apkg, e.target.value) }}>
-                    {apkg.notetypes.map((t) => (
-                      <option key={t.id} value={t.id}>{t.name}（{t.noteCount} 個）</option>
-                    ))}
+                  <span className="row-main"><span className="row-title">工作表</span></span>
+                  <select className="row-select" aria-label="要匯入的工作表" value={sheet} onChange={(e) => onSheet(sheets, Number(e.target.value))}>
+                    {sheets.map((s, i) => <option key={i} value={i}>{s.name}（{s.rows.length} 列）</option>)}
                   </select>
                 </label>
               </ListSection>
@@ -896,7 +793,8 @@ export default function ImportPage() {
                         {OPTIONAL_FIELDS.has(field) && <option value="">（無）</option>}
                         {fieldOptions.map((cell, i) => (
                           <option key={i} value={i}>
-                            {mode === 'csv' ? `第 ${i + 1} 欄（${cell}…）` : cell || `欄位 ${i + 1}`}
+                            {mode === 'csv' && !(hasHeader && cell !== '')
+                              ? `第 ${i + 1} 欄${cell === '' ? '' : `（${clip(cell, 20)}）`}` : clip(cell, 40) || `欄位 ${i + 1}`}
                           </option>
                         ))}
                       </select>
@@ -908,15 +806,16 @@ export default function ImportPage() {
                   footer={previewNotes.length > 0 ? previewNotes.join('') : undefined}>
                   <div className="preview-scroll">
                     <table className="preview">
-                      <thead><tr><th>單字</th><th>讀音</th><th>意思</th><th>重音</th></tr></thead>
+                      <thead><tr><th>單字</th><th>讀音</th><th>意思</th><th>重音</th>{hasExample && <th>例句</th>}</tr></thead>
                       <tbody>
                         {parsed.length === 0 ? (
-                          <tr><td colSpan={4} className="preview-empty">沒有可以匯入的字，看看上面的欄位對應對不對</td></tr>
+                          <tr><td colSpan={hasExample ? 5 : 4} className="preview-empty">沒有可以匯入的字，看看上面的欄位對應對不對</td></tr>
                         ) : parsed.slice(0, 5).map((r, i) => (
                           // 每格只放前 30 個字:少了引號時一格可能吞掉上萬字,整張表會被撐到十幾萬 px 寬
                           <tr key={i}>
                             <td lang="ja">{clip(r.expression, 30)}</td><td lang="ja">{clip(r.reading, 30)}</td>
                             <td>{clip(r.meaning, 30)}</td><td>{clip(r.accent, 30)}</td>
+                            {hasExample && <td lang="ja">{clip(stripRuby(r.example.split('\n')[0]), 30)}</td>}
                           </tr>
                         ))}
                       </tbody>
@@ -926,6 +825,14 @@ export default function ImportPage() {
 
                 {targetDeck}
                 {reverseToggle}
+                {learned > 0 && (
+                  <ListSection footer={`${learned} 個字在 Anki 背過了。是你自己背的就打開，之後照原本的日子複習；別人給的牌組不用開，從新卡開始。`}>
+                    <label className="row">
+                      <span className="row-main"><span className="row-title">接著 Anki 的進度背</span></span>
+                      <Switch label="接著 Anki 的進度背" checked={withProgress} onChange={(v) => { formChanged(); setWithProgress(v) }} />
+                    </label>
+                  </ListSection>
+                )}
                 {needsName && <p className="hint">先幫新牌組取個名字，再匯入。</p>}
                 {/* 匯入完、摘要還在的時候退成次要:主色留給摘要裡的「開始複習」,再按一次只會匯入 0 個字。
                     換檔案、改內容、欄位對應、目標或名稱就是新的一次匯入,這顆變回實心(摘要可能還在,見 goDone)。
@@ -940,11 +847,10 @@ export default function ImportPage() {
           </>
         )}
 
-        {summary && lastDeckId !== null && mode !== 'share' && mode !== 'templates' && (
+        {summary && lastDeckId !== null && (mode === 'csv' || mode === 'apkg') && (
           <SummaryView result={{ summary, deckId: lastDeckId }} reveal={reveal} />
         )}
-        {/* 範本的錯誤顯示在那張卡片裡 */}
-        {errMsg && mode !== 'templates' && <p className="err" role="alert">{errMsg}</p>}
+        {errMsg && <p className="err" role="alert">{errMsg}</p>}
       </div>
       {liveRegion}
     </>

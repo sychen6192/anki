@@ -23,6 +23,8 @@ export default defineWorkersConfig(async () => {
               SHARE_CREATE_LIMITER: { simple: { limit: 10, period: 60 } },
               SHARE_READ_LIMITER: { simple: { limit: 60, period: 60 } },
               ACCENT_LIMITER: { simple: { limit: 60, period: 10 } },
+              REMINDER_LIMITER: { simple: { limit: 20, period: 60 } },
+              ERROR_LIMITER: { simple: { limit: 10, period: 60 } },
             },
           },
         },

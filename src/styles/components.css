@@ -146,6 +146,10 @@ button.row:disabled, button.row[aria-disabled="true"] { opacity: var(--disabled-
 .row:has(input:not(.switch):focus-visible, select:focus-visible) {
   outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius);
 }
+/* 沒有 :has 的瀏覽器:框畫在欄位自己身上 */
+@supports not selector(:has(*)) {
+  .row input:not(.switch):focus-visible, .row select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+}
 
 /* ---------- 表單 ---------- */
 /* 欄位底色跟著所在的底:直接放在灰底(頁面、sheet)上用白底,和搜尋框一致,placeholder 才有 4.5:1;
@@ -163,7 +167,8 @@ input, select, textarea {
   width: 100%;
   transition: box-shadow .15s ease, background-color .15s ease;
 }
-textarea { resize: vertical; line-height: 1.5; min-height: 96px; }
+/* 內容多就自己長高(支援的瀏覽器),不必在小框裡捲 */
+textarea { resize: vertical; line-height: 1.5; min-height: 96px; max-height: 320px; field-sizing: content; }
 input::placeholder, textarea::placeholder { color: var(--placeholder); }
 input:focus, select:focus, textarea:focus {
   outline: none;
@@ -184,6 +189,8 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field-label { font-size: var(--fs-footnote); font-weight: 500; color: var(--text-2); }
 .field-hint { font-size: var(--fs-caption); color: var(--text-2); }
+/* 欄位底下的提示與錯誤:貼著上面那一欄(表單的 gap 是 16px) */
+.example-hint, .accent-hint, .field-err { margin-top: -8px; padding: 0 2px; }
 .field-row { display: flex; gap: 8px; align-items: flex-end; }
 .field-row > .field { flex: 1; min-width: 0; }
 /* 沒有欄位標題、直接放輸入框的(設定頁的金鑰 +「貼上」):一樣撐滿,320 寬時不把按鈕擠出去 */
@@ -201,7 +208,9 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 /* 搜尋框:放大鏡 + 清除鈕 */
 .search-field { position: relative; display: flex; align-items: center; }
 .search-field > svg { position: absolute; left: 10px; color: var(--text-3); pointer-events: none; }
-.search-field input { padding-left: 36px; padding-right: 40px; min-height: 40px; }
+/* appearance:舊的 Safari(iOS 15)會在搜尋框外面多畫一圈系統的方框 */
+.search-field input { appearance: none; -webkit-appearance: none; padding-left: 36px; padding-right: 40px; min-height: 40px; }
+.search-field input::-webkit-search-cancel-button { display: none; }
 .search-clear {
   position: absolute; right: 2px; width: 40px; height: 40px;
   display: inline-flex; align-items: center; justify-content: center;
@@ -235,6 +244,11 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 .segmented button:disabled { cursor: default; }
 .segmented button:disabled:not([aria-checked="true"]) { opacity: var(--disabled-opacity); }
 @media (max-width: 340px) { .segmented button { font-size: var(--fs-footnote); padding: 0 4px; } }
+/* 字放大之後四個字的那一格放不下:改成照字數分寬度 */
+html[data-text] .segmented button { flex: 1 1 auto; }
+.row .segmented { flex: 1; }
+/* 前面有標題的:只佔右邊,寬的畫面不會拉得太長 */
+.row-title + .segmented { max-width: 240px; margin-left: auto; }
 
 /* ---------- 開關 ----------
    選擇器寫成 input[type="checkbox"].switch:要蓋過上面 input[type="checkbox"] { width: auto } */
@@ -305,11 +319,11 @@ input.switch:disabled { opacity: var(--disabled-opacity); cursor: default; }
    上下各收半個差,連結的字就對齊第一行的中間,不往下掉 5px;整條照樣 flex-start,說明換成好幾行時
    動作還是靠著第一行。兩個數字要一起改 */
 .notice .notice-actions {
-  display: flex; gap: 4px; align-items: center; margin-left: auto;
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; align-items: center; margin-left: auto;
   margin-block: calc((1.5em - 32px) / 2);
 }
 /* 淡色底上的連結用深一階的 --accent-text,疊在灰底上才有 4.5:1 */
-.notice .link { min-height: 32px; font-weight: 600; color: var(--accent-text); }
+.notice .link { min-height: 32px; white-space: nowrap; font-weight: 600; color: var(--accent-text); }
 /* 淺色:滑過去時再疊一層淡主色只剩 4.4:1,改成提亮(6:1,和提示條還分得出來);
    深色提亮會看不出來,本來就有 6.4:1,不改 */
 @media (hover: hover) {
@@ -318,6 +332,9 @@ input.switch:disabled { opacity: var(--disabled-opacity); cursor: default; }
 .notice.error { background: var(--danger-tint); }
 .notice.error .link { color: var(--danger); }
 .notice + .notice { margin-top: 10px; }
+/* 公告在首頁最上面,下面接著今天的卡片;分好幾行寫的照樣分行 */
+.site-notice { margin-bottom: 14px; }
+.site-notice > .notice-text { white-space: pre-line; }
 
 /* ---------- 卡片(白底圓角區塊) ---------- */
 .card {
@@ -342,6 +359,7 @@ input.switch:disabled { opacity: var(--disabled-opacity); cursor: default; }
 
 /* ---------- 載入中 ---------- */
 .loading { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 48px 0; color: var(--text-2); font-size: var(--fs-small); }
+.loading-stuck { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
 .spinner {
   width: 16px; height: 16px; border-radius: 50%;
   border: 2px solid var(--fill); border-top-color: var(--accent);
@@ -429,7 +447,7 @@ dialog { color: var(--text); }
 .sheet {
   position: fixed; inset: auto 0 calc(100% - var(--vv-top, 0px) - var(--vvh, 100%)) 0;
   width: 100%; max-width: 560px; height: auto;
-  max-height: calc(var(--vvh, 100dvh) - var(--safe-top) - 12px);
+  max-height: calc(var(--vvh, var(--screen-h)) - var(--safe-top) - 12px);
   margin: 0 auto; padding: 0; border: none;
   border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   background: var(--sheet-bg);
@@ -443,7 +461,7 @@ dialog { color: var(--text); }
 .sheet:not([open]) { display: none; }
 .sheet.full {
   inset: calc(var(--vv-top, 0px) + var(--safe-top) + 10px) 0 auto 0;
-  height: calc(var(--vvh, 100dvh) - var(--safe-top) - 10px); max-height: none;
+  height: calc(var(--vvh, var(--screen-h)) - var(--safe-top) - 10px); max-height: none;
 }
 .sheet::backdrop { background: rgb(0 0 0 / 0.38); }
 .sheet[open] { animation: sheet-up .3s cubic-bezier(.2, .8, .2, 1); }
@@ -482,7 +500,7 @@ dialog[data-closing], dialog[data-closing]::backdrop { pointer-events: none; }
   .sheet, .sheet.full {
     inset: var(--vv-top, 0px) 0 calc(100% - var(--vv-top, 0px) - var(--vvh, 100%)) 0;
     margin: auto; height: auto;
-    max-height: min(86vh, 760px, calc(var(--vvh, 100dvh) - 24px));
+    max-height: min(86vh, 760px, calc(var(--vvh, var(--screen-h)) - 24px));
     border-radius: var(--radius-xl);
   }
   /* 上下都有 inset 時 height: auto 會撐到 max-height(一個欄位的「新增牌組」也開成一大片):
@@ -499,14 +517,14 @@ dialog[data-closing], dialog[data-closing]::backdrop { pointer-events: none; }
   width: 100%; max-width: 480px; margin: 0 auto;
   padding: 0 8px calc(8px + var(--safe-bottom));
   border: none; background: transparent; box-shadow: none;
-  max-height: 100dvh; overflow: visible;
+  max-height: var(--screen-h); overflow: visible;
 }
 .action-sheet::backdrop { background: rgb(0 0 0 / 0.38); }
 .action-sheet[open] { animation: sheet-up .28s cubic-bezier(.2, .8, .2, 1); }
 .action-sheet[data-closing] { animation: sheet-down .2s cubic-bezier(.4, 0, 1, 1) forwards; }
 .action-group {
   background: var(--elevated); border-radius: var(--radius-button-lg); overflow: hidden;
-  max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 100px); overflow-y: auto;
+  max-height: calc(var(--screen-h) - var(--safe-top) - var(--safe-bottom) - 100px); overflow-y: auto;
 }
 .action-group + .action-group { margin-top: 8px; }
 .action-head { padding: 14px 16px 12px; text-align: center; border-bottom: 0.5px solid var(--separator); }
@@ -623,6 +641,7 @@ dialog[data-closing], dialog[data-closing]::backdrop { pointer-events: none; }
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 /* 錯誤內容和上面的按鈕分開一點,和它自己的說明貼近 */
+.crash-causes { padding-left: 1.2em; display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-subhead); color: var(--text-2); }
 .crash-detail-label { margin-top: 12px; }
 .crash-detail-label + .crash-detail { margin-top: -6px; }
 @media (min-width: 768px) {
@@ -692,3 +711,13 @@ kbd {
 .rating-2 { background: var(--rate-hard-tint); color: var(--rate-hard-fg); }
 .rating-3 { background: var(--rate-good); color: #fff; }
 .rating-4 { background: var(--rate-easy-tint); color: var(--rate-easy-fg); }
+
+/* 不認得 color-mix 的瀏覽器(iOS 16.2、Chrome 111、Firefox 113 以前):用到它的底色整個不見。固定在畫面上的那幾條
+   沒有底色的話,捲到底下的內容會和它疊在一起。
+   在前面多寫一行備用的底色沒有用:值裡有 var() 的,瀏覽器一開始都當它有效,之後才發現不認得、變成透明。
+   前面的 html 是為了贏過後面才載入的頁面樣式 */
+@supports not (color: color-mix(in srgb, red, red)) {
+  html .nav-bar, html .review-actions { background: var(--bg); }
+  html .tabbar { background: var(--surface); }
+  html :is(.badge.new, .badge.learn, .badge.due, .card-tag, .streak, .bar-slot.selected) { background: var(--fill); }
+}

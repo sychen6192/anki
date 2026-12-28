@@ -3,11 +3,14 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { PitchAccent } from '../components/PitchAccent'
 import { isSpeechSupported, readAutoSpeak, speak, writeAutoSpeak } from '../lib/speak'
+import { ExampleBlock } from '../components/ExampleBlock'
+import { ExampleField } from '../components/ExampleField'
 import { SpeakerIcon } from '../components/SpeakerIcon'
 import {
   ArchiveIcon, CheckIcon, CloseIcon, MoreIcon, PencilIcon, SkipIcon, UndoIcon,
 } from '../components/icons'
 import { Loading } from '../components/Loading'
+import { useDocTitle } from '../components/PageHeader'
 import { ActionSheet, Sheet } from '../components/Sheet'
 import { db } from '../db/db'
 import { sortDecks } from '../lib/deckOrder'
@@ -18,11 +21,16 @@ import { answersLeft, applyFsrsSettings, formatInterval, previewIntervals, rate,
 import { getFsrsSettings } from '../lib/fsrsSettings'
 import { isValidAccent, normalizeAccent } from '../lib/accent'
 import {
-  buildMultiDeckQueue, countKind, deckQueue, newOverLimit, splitCounts, startOfToday, todayCards, type QueueCounts,
+  buildMultiDeckQueue, countKind, deckQueue, newOverLimit, splitCounts, todayCards, type QueueCounts,
 } from '../lib/queue'
+import {
+  cardsOfLogs, countNewCards, countOf, decksToday, queueCandidates, todayReviewLogs,
+} from '../db/queries'
 import { reviewKeyAction, type KeyTarget } from '../lib/reviewKeys'
 import { nextOnEnter } from '../lib/formKeys'
+import { keepStorage } from '../lib/storage'
 import { requestSync } from '../lib/sync'
+import { errorText } from '../lib/syncText'
 import { pageScrollTop, scrollPageTo } from '../lib/scroller'
 import type { CardRecord, DeckRecord, NoteRecord } from '../../shared/types'
 import './review.css'
@@ -61,7 +69,7 @@ function sizeClass(text: string): string {
   return ' size-xs'
 }
 
-interface EditState { noteId: string; expression: string; reading: string; meaning: string; accent: string }
+interface EditState { noteId: string; expression: string; reading: string; meaning: string; accent: string; example: string }
 
 /** 評分後的提示:word 會加上「」並標成日文 */
 interface ToastParts { before?: string; word?: string; after?: string }
@@ -91,6 +99,7 @@ export default function Review() {
   const navigate = useNavigate()
   // /review/all:所有牌組合成一次。到期卡跨牌組依 due 排,新卡各牌組照自己的每日上限
   const allMode = deckId === 'all'
+  useDocTitle('複習')
   const [menuOpen, setMenuOpen] = useState(false)
   const [current, setCurrent] = useState<{ card: CardRecord; note: NoteRecord; deckName: string | null } | null>(null)
   const [sessionName, setSessionName] = useState<string | null>(null)
@@ -165,6 +174,8 @@ export default function Review() {
   // 那個字會隔更久才出現
   const [newbie, setNewbie] = useState(false)
   useEffect(() => { void db.review_logs.count().then((n) => setNewbie(n < 30)) }, [])
+  // 開始背了,就請瀏覽器不要在空間不足時清掉進度
+  useEffect(() => { void keepStorage() }, [])
   const wordRef = useRef<HTMLParagraphElement>(null)
   const editReadingRef = useRef<HTMLInputElement>(null)
   const editMeaningRef = useRef<HTMLInputElement>(null)
@@ -209,14 +220,10 @@ export default function Review() {
     // 每張卡載入前都重新套一次:設定頁改了目標保持率、或同步拉到別台裝置最佳化的參數,
     // 下一張卡的按鈕與排程就用新的,不必離開複習畫面
     applyFsrsSettings(await getFsrsSettings())
-    const liveDeckIds = new Set(decks.map((d) => d.id))
-    // 找不到字的卡在這裡就拿掉(不是只從佇列濾):新卡額度才會補下一張,完成畫面的
-    // 「再學 N 張」和學習中卡片的倒數也不會等一張永遠載不出來的卡
-    const cards = (allMode
-      ? (await db.cards.toArray()).filter((c) => liveDeckIds.has(c.deck_id))
-      : await db.cards.where('deck_id').equals(deckId!).toArray()
-    ).filter((c) => !missingCards.current.has(c.id))
-    const logs = await db.review_logs.where('reviewed_at').aboveOrEqual(startOfToday()).toArray()
+    // 每答一張都會跑到這裡,只讀輪得到的卡(queries.ts):整副一萬張的牌組,全部讀出來每張要等半秒
+    const now = Date.now()
+    const logs = await todayReviewLogs(now)
+    const answered = await cardsOfLogs(logs)
     // 「再學 N 張」的單位:單副是它的每日上限;全部時取最大的那副
     newPerDayRef.current = Math.max(...decks.map((d) => d.new_per_day))
     // 加碼一輪新卡:進度條當成新的一輪從頭算(不然加進來的份讓比例掉到上一輪的進度以下,
@@ -227,12 +234,16 @@ export default function Review() {
       newRound = true
       // 從今天已經超出上限的量往上加:今天之前加碼學過的,不能把這次的份抵掉
       const unit = newPerDayRef.current > 0 ? newPerDayRef.current : 20
-      bonusNew.current = Math.max(bonusNew.current, newOverLimit(decks, cards, logs)) + unit
+      bonusNew.current = Math.max(bonusNew.current, newOverLimit(decks, answered, logs)) + unit
     }
+    // 找不到字的卡在這裡就拿掉(不是只從佇列濾):新卡額度才會補下一張,完成畫面的
+    // 「再學 N 張」和學習中卡片的倒數也不會等一張永遠載不出來的卡
+    const cards = (await queueCandidates(decks, answered, now, bonusNew.current + missingCards.current.size))
+      .filter((c) => !missingCards.current.has(c.id))
     // 單副:加碼直接加在額度上;全部:各牌組各自的額度,加碼另計(跨牌組共 N 張)
     const built = allMode
-      ? buildMultiDeckQueue(decks, cards, logs, Date.now(), bonusNew.current)
-      : deckQueue(deckId!, decks[0].new_per_day + bonusNew.current, cards, logs)
+      ? buildMultiDeckQueue(decks, cards, logs, now, bonusNew.current)
+      : deckQueue(deckId!, decks[0].new_per_day + bonusNew.current, cards, logs, now)
     const nextLearningDue = built.nextLearningDue
     // 「今天這一輪還要看的」(和計數同一組):到期的、新卡在前,幾分鐘內會到期的學習中卡片接在後面
     // (提前拿來複習,不讓人在完成畫面乾等)
@@ -243,30 +254,28 @@ export default function Review() {
       skipped.current.clear()
       queue = today
     }
-    // 復原時優先回到那張卡。它可能已不在佇列裡 —— undoReview 會推進 updated_at
-    // (LWW 傳播用),新卡按 updated_at 排序就會把它擠出每日上限的切片 ——
+    // 復原時優先回到那張卡。它可能已不在佇列裡(例如跳過之後別的都做完、額度又變了)——
     // 這種情況直接把卡撈回來顯示,不然「復原上一張」會跳到別張卡。
-    const preferred = preferCardId
-      ? queue.find((c) => c.id === preferCardId)
-        ?? cards.find((c) => c.id === preferCardId && !c.deleted)
-      : undefined
+    let preferred = preferCardId === undefined ? undefined : queue.find((c) => c.id === preferCardId)
+    if (preferred === undefined && preferCardId !== undefined && !missingCards.current.has(preferCardId)) {
+      const c = await db.cards.get(preferCardId)
+      if (c !== undefined && !c.deleted && decks.some((d) => d.id === c.deck_id)) preferred = c
+    }
     if (queue.length === 0 && preferred === undefined) {
       // 完成畫面的今日成績:這副牌組今天複習幾張、一次就答對的比例
-      const cardIds = new Set(cards.map((c) => c.id))
+      const liveDeckIds = new Set(decks.map((d) => d.id))
+      const cardIds = new Set(answered.filter((c) => liveDeckIds.has(c.deck_id)).map((c) => c.id))
       const deckLogs = logs.filter((l) => cardIds.has(l.card_id))
       setDoneStats({ count: deckLogs.length, correct: deckLogs.filter((l) => l.rating > 1).length })
-      // 額度用完但牌組裡還有新卡 → 完成畫面給「再學一點」的選項
-      setMoreNew(cards.filter(
-        (c) => !c.deleted && !c.suspended && c.state === State.New && !skipped.current.has(c.id),
-      ).length)
+      // 額度用完但牌組裡還有新卡 → 完成畫面給「再學一點」的選項(載不出來的壞卡不算)
+      const broken = (await db.cards.bulkGet([...missingCards.current]))
+        .filter((c) => c !== undefined && !c.deleted && !c.suspended && c.state === State.New && liveDeckIds.has(c.deck_id))
+      setMoreNew(Math.max(0, await countNewCards(decks.map((d) => d.id)) - broken.length))
       // 單副做完:看看其他牌組還有沒有到期的,完成畫面可以直接接下去
       if (!allMode) {
         const others = await db.decks.filter((d) => !d.deleted && d.id !== deckId).toArray()
-        if (others.length > 0) {
-          const otherIds = new Set(others.map((d) => d.id))
-          const otherCards = (await db.cards.toArray()).filter((c) => otherIds.has(c.deck_id))
-          setOthersDue(todayCards(buildMultiDeckQueue(others, otherCards, logs)).length)
-        } else setOthersDue(0)
+        const due = await decksToday(others, now)
+        setOthersDue([...due.values()].reduce((n, d) => n + countOf(d.counts), 0))
       }
       setCurrent(null)
       setDone(true)
@@ -279,7 +288,7 @@ export default function Review() {
     }
     const card = preferred ?? queue[0]
     const note = await db.notes.get(card.note_id)
-    if (!note) {
+    if (!note || note.deleted) {
       // 每次多記一張、下一輪就不會再拿到它,所以遞迴一定會停
       missingCards.current.add(card.id)
       setMissingCount(missingCards.current.size)
@@ -395,7 +404,7 @@ export default function Review() {
         showToast({ word, after: '在其他裝置更新過了，換下一張' }, false)
         await loadNext().catch(() => {})
       } else {
-        setErrMsg(`評分未儲存：${e instanceof Error ? e.message : String(e)}`)
+        setErrMsg(`評分未儲存：${errorText(e)}`)
       }
     } finally {
       answering.current = false
@@ -432,7 +441,7 @@ export default function Review() {
       showToast({ word, after: value === 2 ? '已標為會了，不會再出現' : '先不學了，牌組頁的「先不學」可以恢復' })
       await loadNext()
     } catch (e) {
-      setErrMsg(`標記失敗：${e instanceof Error ? e.message : String(e)}`)
+      setErrMsg(`標記失敗：${errorText(e)}`)
     } finally {
       answering.current = false
     }
@@ -442,7 +451,7 @@ export default function Review() {
     if (current === null) return
     setEditErr(null)
     const n = current.note
-    setEditing({ noteId: n.id, expression: n.expression, reading: n.reading, meaning: n.meaning, accent: n.accent })
+    setEditing({ noteId: n.id, expression: n.expression, reading: n.reading, meaning: n.meaning, accent: n.accent, example: n.example ?? '' })
   }, [current])
 
   const saveEdit = useCallback(async () => {
@@ -470,7 +479,7 @@ export default function Review() {
       setEditing(null)
       setEditErr(null)
     } catch (e) {
-      setEditErr(`儲存失敗：${e instanceof Error ? e.message : String(e)}`)
+      setEditErr(`儲存失敗：${errorText(e)}`)
     } finally {
       answering.current = false
     }
@@ -496,7 +505,7 @@ export default function Review() {
       setErrMsg(null)
       await loadNext(entry.kind === 'rate' ? entry.card.id : entry.cardId, restore)
     } catch (e) {
-      setErrMsg(`復原失敗：${e instanceof Error ? e.message : String(e)}`)
+      setErrMsg(`復原失敗：${errorText(e)}`)
     } finally {
       answering.current = false
     }
@@ -544,12 +553,18 @@ export default function Review() {
     writeAutoSpeak(next)
     showToast({ before: next ? '翻面時會自動唸讀音' : '已關閉自動唸讀音' }, false)
   }, [showToast])
+  // 按喇叭每次都說為什麼唸不出來;自動唸的只說第一次,不必每張卡都跳
+  const say = useCallback((text: string) => speak(text, (problem) => showToast({ before: problem }, false)), [showToast])
+  const toldSilent = useRef(false)
   useEffect(() => {
     // 只在翻面(或換卡)時唸;切換開關本身不觸發
-    if (showBack && current !== null && autoSpeakRef.current && isSpeechSupported()) {
-      speak(current.note.reading || current.note.expression)
-    }
-  }, [showBack, current])
+    if (!showBack || current === null || !autoSpeakRef.current) return
+    speak(current.note.reading || current.note.expression, (problem) => {
+      if (toldSilent.current) return
+      toldSilent.current = true
+      showToast({ before: problem }, false)
+    })
+  }, [showBack, current, showToast])
 
   // 完成畫面上的等待時間:平常每分鐘更新(「約 X後到期」不會越放越不準),最後 10 分鐘每秒倒數,到期後停
   useEffect(() => {
@@ -677,19 +692,22 @@ export default function Review() {
               className="speak-btn"
               aria-label="播放發音"
               tabIndex={showBack ? 0 : -1}
-              onClick={(e) => { e.stopPropagation(); speak(note.reading || note.expression) }}
+              onClick={(e) => { e.stopPropagation(); say(note.reading || note.expression) }}
             ><SpeakerIcon size={20} /></button>
           )}
         </div>
       )}
       <div className="card-divider" />
       <p className="meaning">{note.meaning}</p>
+      <ExampleBlock note={note} hidden={!showBack} onSpeak={say} />
     </div>
   )
 
   return (
     <div className={`review-screen${newbie ? ' with-hint' : ''}`}>
       <p className="visually-hidden" aria-live="polite">{announcement}</p>
+      {/* 畫面上不放標題(空間留給卡片),讀螢幕用標題找位置時要有一個 */}
+      <h1 className="visually-hidden">複習</h1>
       <header className="review-bar">
         <button className="icon-btn" aria-label="結束複習" title="結束複習（Esc）" onClick={exit}><CloseIcon /></button>
         {/* 點進度條捲回頂端(卡片很長時;iPhone 點狀態列在內層捲動不管用) */}
@@ -780,7 +798,7 @@ export default function Review() {
 
       <Sheet open={editing !== null} onClose={() => { setEditing(null); setEditErr(null) }} title="編輯卡片" full
         dirty={editing !== null && (editing.expression !== note.expression || editing.reading !== note.reading
-          || editing.meaning !== note.meaning || editing.accent !== note.accent)}
+          || editing.meaning !== note.meaning || editing.accent !== note.accent || editing.example !== (note.example ?? ''))}
         end={<button className="btn plain strong" onClick={() => void saveEdit()}>儲存</button>}>
         {editing !== null && (
           <form className="form" onSubmit={(e) => { e.preventDefault(); void saveEdit() }}>
@@ -800,6 +818,7 @@ export default function Review() {
               <input ref={editMeaningRef} value={editing.meaning} placeholder="例如 讀書、用功" maxLength={MAX_FIELD_CHARS} enterKeyHint="done"
                 onChange={(e) => setEditing({ ...editing, meaning: e.target.value })} />
             </label>
+            <ExampleField value={editing.example} onChange={(example) => setEditing({ ...editing, example })} />
             <label className="field"><span className="field-label">重音（可空）</span>
               <input value={editing.accent} placeholder="例如 0 或 0,3" autoCapitalize="off" autoCorrect="off" maxLength={MAX_FIELD_CHARS}
                 onChange={(e) => setEditing({ ...editing, accent: e.target.value })} />

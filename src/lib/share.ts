@@ -1,4 +1,4 @@
-import { usableRow, type ParsedRow } from './csv'
+import { joinExample, usableRow, type ParsedRow } from './csv'
 import { isValidAccent, normalizeAccent } from './accent'
 
 /**
@@ -35,6 +35,7 @@ export function normalizeSharedRows(rows: unknown): ParsedRow[] {
     .filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object')
     .map((r) => ({
       expression: str(r.expression), reading: str(r.reading), meaning: str(r.meaning), accent: accentOf(r.accent),
+      example: joinExample(str(r.example)), // 舊版分享的牌組沒有這欄
     }))
     .filter(usableRow)
 }
@@ -42,11 +43,15 @@ export function normalizeSharedRows(rows: unknown): ParsedRow[] {
 /** 牌組超過伺服器收得下的大小:重試也沒用,畫面據此不顯示「重試」 */
 export class ShareTooLargeError extends Error {}
 
+/** 剛建立的分享:code 在連結裡,token 只有這台知道,收回時要用(舊版伺服器沒有,給空字串 = 收不回來) */
+export interface CreatedShare { code: string; token: string }
+
 /** 上傳牌組內容,回傳分享碼。大牌組的 JSON 有幾十 KB,行動網路上行慢 —— 能壓就壓(約剩 1/3) */
 export async function createShare(
   name: string, rows: ParsedRow[], fetchFn: typeof fetch = fetch,
-): Promise<string> {
-  const json = JSON.stringify({ name, rows })
+): Promise<CreatedShare> {
+  // 沒有例句的字不帶空的欄位:幾千個字的牌組差好幾十 KB
+  const json = JSON.stringify({ name, rows: rows.map(({ example, ...r }) => (example === '' ? r : { ...r, example })) })
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   let body: BodyInit = json
   if (typeof CompressionStream === 'function') {
@@ -54,17 +59,27 @@ export async function createShare(
     headers['x-body-gzip'] = '1'
   }
   const res = await fetchFn('/api/share', { method: 'POST', headers, body })
-  if (res.status === 429) throw new Error('分享得太頻繁了，等一分鐘再試')
-  if (res.status === 400) {
+  if (res.status === 429 || res.status === 400) {
     const reason = await res.json().then((d: { error?: unknown }) => d?.error, () => undefined)
+    if (reason === 'daily limit') throw new Error('今天從這個網路上傳的資料到上限了，明天再試')
+    if (res.status === 429) throw new Error('分享得太頻繁了，等一分鐘再試')
     if (reason === 'payload too large' || reason === 'rows must be 1..5000') throw new ShareTooLargeError('這副牌組太大了，沒辦法分享；分成幾副再分享')
   }
   // 不秀「HTTP 502」:看不懂,也不知道該不該再按一次(同 syncText 的寫法)
   if (res.status >= 500) throw new Error('伺服器暫時有問題，稍後再試一次')
   if (!res.ok) throw new Error(`伺服器回應錯誤（代碼 ${res.status}）`)
-  const data = await res.json() as { code?: unknown }
+  const data = await res.json() as { code?: unknown; token?: unknown }
   if (typeof data.code !== 'string' || data.code === '') throw new Error('伺服器沒有回傳分享碼')
-  return data.code
+  return { code: data.code, token: typeof data.token === 'string' ? data.token : '' }
+}
+
+/** 收回分享的連結:之後打開只會看到「找不到這個分享」。已經過期的照樣算成功 */
+export async function revokeShare(code: string, token: string, fetchFn: typeof fetch = fetch): Promise<void> {
+  const res = await fetchFn(`/api/share/${encodeURIComponent(code)}`, { method: 'DELETE', headers: { 'x-share-token': token } })
+  if (res.ok) return
+  if (res.status === 429) throw new Error('操作得太頻繁了，等一分鐘再試')
+  if (res.status >= 500) throw new Error('伺服器暫時有問題，稍後再試一次')
+  throw new Error('這個連結收不回來，到期後會自動失效')
 }
 
 /** 分享不存在(貼錯或過期):重試也沒用,畫面據此不顯示「重試」 */
@@ -110,20 +125,29 @@ export function isInAppBrowser(ua: string, maxTouchPoints = 0): boolean {
     || (/Macintosh/.test(ua) && maxTouchPoints > 1 && !/Safari\//.test(ua))
 }
 
+/** iPhone、iPad(iPad 的 Safari 預設送 Mac 的 UA,只能靠觸控點分開) */
+export function isIOS(ua: string, maxTouchPoints = 0): boolean {
+  return /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && maxTouchPoints > 1)
+}
+
 /**
- * 在這個瀏覽器匯入的資料,會不會和另外裝的字卡 App 分開存。
+ * 在這個瀏覽器匯入的資料,會不會和從這裡裝的字卡 App 分開存。
  * - iPhone/iPad:主畫面的 App 與 Safari(以及 iOS 上的 Chrome 等)各有各的儲存空間
  * - Mac 的 Safari:「加入 Dock」的網頁 App 也不和 Safari 共用資料
- * - Mac/Linux 的 Firefox:這兩個平台的 Firefox 不能安裝網頁 App,App 一定裝在別的瀏覽器。
- *   Android 版 Firefox 的「電腦版網站」也送 X11 的 UA(平板預設就開),但它和從它裝的 App 共用資料,
- *   所以觸控為主的裝置(touchPrimary)不算
  * - App 的內建瀏覽器:自己一份
  * Android 的 Chrome/Firefox、桌機的 Chrome/Edge 與從它安裝的 App 共用資料,不必提醒。
  */
-export function storageSeparateFromApp(ua: string, maxTouchPoints: number, touchPrimary = false): boolean {
-  const iOS = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && maxTouchPoints > 1)
+export function storageSeparateFromApp(ua: string, maxTouchPoints: number): boolean {
   const macSafari = /Macintosh/.test(ua) && /Version\/[\d.]+ .*Safari\//.test(ua)
     && !/Chrome\/|Chromium\/|Edg\/|Firefox\/|OPR\//.test(ua)
-  const desktopFirefox = /Firefox\//.test(ua) && (/Macintosh/.test(ua) || (/X11/.test(ua) && !touchPrimary))
-  return iOS || macSafari || desktopFirefox || isInAppBrowser(ua, maxTouchPoints)
+  return isIOS(ua, maxTouchPoints) || macSafari || isInAppBrowser(ua, maxTouchPoints)
+}
+
+/**
+ * 裝不了網頁 App 的瀏覽器(Mac、Linux 的 Firefox):直接用就好,不教人「加到主畫面」;
+ * 有字卡 App 的話一定裝在別的瀏覽器,在這裡匯入的那邊看不到。
+ * Android 版 Firefox 的「電腦版網站」也送 X11 的 UA(平板預設就開),但它裝得了,所以觸控為主的裝置(touchPrimary)不算
+ */
+export function cannotInstallApp(ua: string, touchPrimary = false): boolean {
+  return /Firefox\//.test(ua) && (/Macintosh/.test(ua) || (/X11/.test(ua) && !touchPrimary))
 }

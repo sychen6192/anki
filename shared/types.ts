@@ -1,13 +1,24 @@
+/**
+ * 0 = 還在;1 = 刪掉了;2 = 整副刪掉的牌組,和跟著它一起刪掉的字。復原牌組時只有 2 的字回來,
+ * 之前就一個一個刪掉的(1)不會。舊版 App 只寫 0 和 1,看到 2 也當成刪掉
+ */
+export type Deleted = 0 | 1 | 2
+
 export interface DeckRecord {
   id: string; name: string; new_per_day: number
-  updated_at: number; deleted: 0 | 1
+  updated_at: number; deleted: Deleted
 }
 
 export interface NoteRecord {
   id: string; deck_id: string
   expression: string; reading: string; meaning: string; reversed: 0 | 1
   accent: string
-  updated_at: number; deleted: 0 | 1
+  /**
+   * 例句(選填,可以多行:日文一行、翻譯一行)。沒有這一欄 = 不知道(舊版 App 存下來的),不是「沒有例句」:
+   * 推上去時伺服器會留著原本的,所以不要自己補成空字串
+   */
+  example?: string
+  updated_at: number; deleted: Deleted
 }
 
 /** 0 = 學習中;1 = 暫停(先不看);2 = 已經會了(不用學)。1 與 2 都不進佇列、不算到期,只差標籤與意圖。 */
@@ -47,7 +58,16 @@ export interface SyncPush {
   settings?: SettingRecord[]
 }
 
-export type SyncPullResponse = SyncPush & { settings: SettingRecord[]; seq: number }
+export type SyncPullResponse = SyncPush & {
+  settings: SettingRecord[]; seq: number
+  /** 後面還有,從 seq 接著拉(分頁時才有;舊版伺服器一次給全部) */
+  more?: true
+  /**
+   * 資料庫上次從備份還原的時間(scripts/restore-db.mjs 記下的),沒還原過就沒有。和這台上次看到的不一樣,
+   * 就是伺服器退回去過:從頭核對一次,把它沒有的補上去(見 src/lib/sync.ts 的 pullOnce)
+   */
+  restored_at?: number
+}
 
 /** 會撞到別的空間的資料表(設定表的 id 在伺服器上帶空間前綴,不會撞) */
 export type ConflictTable = 'decks' | 'notes' | 'cards' | 'review_logs'

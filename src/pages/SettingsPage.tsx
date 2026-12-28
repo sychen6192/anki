@@ -13,24 +13,38 @@ import {
   getSyncSpace, hasLocalData, leaveSyncSpace, normalizeSyncKey, setSyncSpace,
 } from '../lib/space'
 import { isStandardSyncKey } from '../../shared/syncKey'
+import { SHARE_DAYS, TRASH_DAYS } from '../../shared/limits'
 import { cloudDeleteText, errorText, humanizeSyncError, spaceProblemText, syncMessage } from '../lib/syncText'
 import { isTouchDevice } from '../lib/share'
 import { canReadClipboard, readClipboardText } from '../lib/clipboard'
 import { getThemePref, setThemePref, type ThemePref } from '../lib/theme'
+import { getTextSize, saveTextSize, type TextSize } from '../lib/textSize'
 import { applyFsrsSettings } from '../lib/fsrs'
-import { readAutoSpeak, writeAutoSpeak } from '../lib/speak'
+import { lacksJapaneseVoice, readAutoSpeak, writeAutoSpeak } from '../lib/speak'
+import { readShowRuby, writeShowRuby } from '../lib/example'
 import { clampRetention, getFsrsSettings, saveFsrsSettings, MAX_RETENTION_PCT, MIN_RETENTION_PCT } from '../lib/fsrsSettings'
 import { buildTrainingSet, optimizeParameters, MIN_REVIEWS_TO_OPTIMIZE, RECOMMENDED_REVIEWS } from '../lib/fsrsOptimizer'
+import { APP_VERSION, diagnostics, reportMail, SUPPORT_EMAIL } from '../lib/about'
+import { listMyShares } from '../db/myShares'
+import { deletedDecks } from '../db/repo'
+import { useInstall } from '../lib/install'
 import { useBusy } from '../lib/useBusy'
 import { isImeKey } from '../lib/formKeys'
 import { PageHeader } from '../components/PageHeader'
 import { ListSection, Segmented, softDisabled, Switch } from '../components/controls'
 import { ActionSheet, Sheet } from '../components/Sheet'
 import { useConfirm } from '../components/Confirm'
-import { AlertIcon, BookIcon, CheckIcon, ChevronRightIcon, DownloadIcon, FileIcon, KeyIcon, SyncIcon, UploadIcon } from '../components/icons'
+import { DeletedDecks } from '../components/DeletedDecks'
+import { ReminderSection } from '../components/ReminderSection'
+import { ShareLinks } from '../components/ShareLinks'
+import {
+  AlertIcon, BookIcon, CheckIcon, ChevronRightIcon, CodeIcon, DownloadIcon, FileIcon, InstallIcon, KeyIcon, LinkIcon, MailIcon, ShieldIcon,
+  SyncIcon, TrashIcon, UploadIcon,
+} from '../components/icons'
 import './settings.css'
 
 const THEME_OPTIONS = [['system', '跟隨系統'], ['light', '淺色'], ['dark', '深色']] as const
+const TEXT_SIZES = [['normal', '標準'], ['large', '大'], ['xlarge', '特大']] as const
 
 function formatWhen(ts: number): string {
   const d = new Date(ts)
@@ -87,7 +101,9 @@ export default function SettingsPage() {
   // 純本機的人輸入別台的金鑰:本機又有資料時,要問「帶過去」還是「捨棄」
   const [adoptChoice, setAdoptChoice] = useState<string | null>(null)
   const [autoSpeak, setAutoSpeak] = useState(readAutoSpeak)
+  const [showRuby, setShowRuby] = useState(readShowRuby)
   const [theme, setTheme] = useState<ThemePref>(() => getThemePref())
+  const [textSize, setTextSize] = useState<TextSize>(() => getTextSize())
   const fsrs = useLiveQuery(() => getFsrsSettings(), [])
   const logCount = useLiveQuery(() => db.review_logs.count(), [])
   const [fsrsMsg, setFsrsMsg] = useState<Status>(NO_STATUS)
@@ -97,6 +113,13 @@ export default function SettingsPage() {
   // (主畫面 App 又沒有一般下載可以退),所以先準備好檔案,再讓人按「儲存備份檔」
   const [backupFile, setBackupFile] = useState<{ name: string; text: string; kb: number; at: number } | null>(null)
   const [resetMsg, setResetMsg] = useState<Status>(NO_STATUS)
+  const shareCount = useLiveQuery(() => listMyShares().then((s) => s.length), []) ?? 0
+  const [sharesOpen, setSharesOpen] = useState(false)
+  const deletedCount = useLiveQuery(() => deletedDecks().then((d) => d.length), []) ?? 0
+  const [trashOpen, setTrashOpen] = useState(false)
+  const install = useInstall()
+  // 信件連結要是真的 <a href>(長按可以複製地址、點了不必等),所以環境資訊先備好
+  const mailInfo = useLiveQuery(() => (SUPPORT_EMAIL === '' ? '' : diagnostics()), []) ?? ''
   // 這頁的動作共用一把鎖:清空本機、還原備份、最佳化參數都跑得久,不該在另一個跑到一半時插隊
   const [busy, run] = useBusy()
   const confirm = useConfirm()
@@ -159,7 +182,10 @@ export default function SettingsPage() {
     try {
       setFsrsMsg(plainMsg('整理複習紀錄…'))
       const set = buildTrainingSet(await db.review_logs.toArray())
-      if (set.items === 0) { setFsrsMsg(plainMsg('紀錄裡還沒有跨天的複習，沒東西可以學')); return }
+      if (set.items === 0) {
+        setFsrsMsg(plainMsg('還沒有可以用的紀錄：要在這裡從頭學、隔天以後又複習過的字才算，從 Anki 接過來的不算'))
+        return
+      }
       setFsrsMsg(plainMsg('最佳化中…'))
       const w = await optimizeParameters(set, (done, total) => {
         if (total > 0) setFsrsMsg(plainMsg(`最佳化中… ${Math.min(100, Math.round((done / total) * 100))}%`))
@@ -167,10 +193,10 @@ export default function SettingsPage() {
       const next = { ...fsrs, w, optimized_at: Date.now(), optimized_reviews: set.reviews }
       await saveFsrsSettings(next)
       applyFsrsSettings(next)
-      setFsrsMsg(okMsg(`完成：用了 ${set.reviews} 次複習紀錄，新參數已存檔並同步`))
+      setFsrsMsg(okMsg(`完成：用 ${set.reviews} 次複習紀錄算出新參數，之後的複習會照它排`))
       requestSync()
     } catch (e) {
-      setFsrsMsg(failMsg(`最佳化失敗：${e instanceof Error ? e.message : String(e)}`))
+      setFsrsMsg(failMsg(`最佳化失敗：${errorText(e)}`))
     }
   })
 
@@ -446,7 +472,7 @@ export default function SettingsPage() {
       json = await file.text()
       info = describeBackup(json)
     } catch (err) {
-      setBackupMsg(failMsg(`無法還原：${err instanceof Error ? err.message : String(err)}`))
+      setBackupMsg(failMsg(`無法還原：${errorText(err)}`))
       return
     }
     const when = info.exportedAt === null ? '' : `備份時間：${new Date(info.exportedAt).toLocaleString('zh-TW', { dateStyle: 'medium', timeStyle: 'short' })}\n`
@@ -473,7 +499,7 @@ export default function SettingsPage() {
         setBackupMsg(syncedMsg(r2, '還原完成，雲端和其他裝置也會變回備份時的樣子'))
       }
     } catch (err) {
-      setBackupMsg(failMsg(`還原失敗：${err instanceof Error ? err.message : String(err)}`))
+      setBackupMsg(failMsg(`還原失敗：${errorText(err)}`))
     }
   })
 
@@ -613,13 +639,25 @@ export default function SettingsPage() {
           </span>
         </div>
         <label className="row">
-          <span className="row-main"><span className="row-title">翻面自動唸讀音</span></span>
+          <span className="row-main">
+            <span className="row-title">翻面自動唸讀音</span>
+            {autoSpeak && lacksJapaneseVoice() !== null && <span className="row-subtitle">{lacksJapaneseVoice()}</span>}
+          </span>
           <Switch label="翻面自動唸讀音" checked={autoSpeak} onChange={(v) => {
             setAutoSpeak(v)
             writeAutoSpeak(v)
           }} />
         </label>
+        <label className="row">
+          <span className="row-main"><span className="row-title">例句的漢字標上假名</span></span>
+          <Switch label="例句的漢字標上假名" checked={showRuby} onChange={(v) => {
+            setShowRuby(v)
+            writeShowRuby(v)
+          }} />
+        </label>
       </ListSection>
+
+      <ReminderSection />
 
       <ListSection header="排程參數" footer={
         <>
@@ -658,6 +696,11 @@ export default function SettingsPage() {
           <Segmented label="外觀" value={theme} options={THEME_OPTIONS}
             onChange={(p) => { setThemePref(p); setTheme(p) }} />
         </div>
+        <div className="row">
+          <span className="row-title">文字大小</span>
+          <Segmented label="文字大小" value={textSize} options={TEXT_SIZES}
+            onChange={(size) => { saveTextSize(size); setTextSize(size) }} />
+        </div>
       </ListSection>
 
       <ListSection header="備份" withIcons footer={
@@ -689,16 +732,62 @@ export default function SettingsPage() {
             if (f) void restoreBackup(f)
           }} />
         </label>
+        {/* 沒刪過牌組的人不必看到這一列 */}
+        {deletedCount > 0 && (
+          <button type="button" className="row" aria-haspopup="dialog" onClick={() => setTrashOpen(true)}>
+            <span className="row-icon"><TrashIcon size={17} /></span>
+            <span className="row-main"><span className="row-title">最近刪除的牌組</span></span>
+            <span className="row-value">{deletedCount} 副</span>
+            <span className="row-chevron"><ChevronRightIcon /></span>
+          </button>
+        )}
       </ListSection>
 
-      <ListSection header="說明" withIcons>
+      {/* 沒分享過的人不必看到這一塊 */}
+      {shareCount > 0 && (
+        <ListSection header="分享" withIcons>
+          <button type="button" className="row" aria-haspopup="dialog" onClick={() => setSharesOpen(true)}>
+            <span className="row-icon"><LinkIcon size={17} /></span>
+            <span className="row-main"><span className="row-title">分享過的牌組</span></span>
+            <span className="row-value">{shareCount} 個連結</span>
+            <span className="row-chevron"><ChevronRightIcon /></span>
+          </button>
+        </ListSection>
+      )}
+
+      <ListSection header="關於" withIcons footer={APP_VERSION === '' ? undefined : `版本 ${APP_VERSION}`}>
         <Link to="/guide" className="row">
           <span className="row-icon"><BookIcon size={17} /></span>
           <span className="row-main"><span className="row-title">使用說明</span></span>
           <span className="row-chevron"><ChevronRightIcon /></span>
         </Link>
-        <Link to="/licenses" className="row">
+        {install !== null && (
+          <button type="button" className="row accent" onClick={() => void install()}>
+            <span className="row-icon"><InstallIcon size={17} /></span>安裝到這台裝置
+          </button>
+        )}
+        {SUPPORT_EMAIL !== '' && (
+          <a className="row" href={reportMail(mailInfo)}>
+            <span className="row-icon"><MailIcon size={17} /></span>
+            <span className="row-main">
+              <span className="row-title">回報問題</span>
+              {/* 電腦上沒設郵件程式時點了沒反應:看得到地址,可以自己寄 */}
+              <span className="row-subtitle">{SUPPORT_EMAIL}</span>
+            </span>
+          </a>
+        )}
+        <Link to="/privacy" className="row">
+          <span className="row-icon"><ShieldIcon size={17} /></span>
+          <span className="row-main"><span className="row-title">隱私權政策</span></span>
+          <span className="row-chevron"><ChevronRightIcon /></span>
+        </Link>
+        <Link to="/terms" className="row">
           <span className="row-icon"><FileIcon size={17} /></span>
+          <span className="row-main"><span className="row-title">使用條款</span></span>
+          <span className="row-chevron"><ChevronRightIcon /></span>
+        </Link>
+        <Link to="/licenses" className="row">
+          <span className="row-icon"><CodeIcon size={17} /></span>
           <span className="row-main"><span className="row-title">授權與資料來源</span></span>
           <span className="row-chevron"><ChevronRightIcon /></span>
         </Link>
@@ -727,7 +816,7 @@ export default function SettingsPage() {
         {localOnly ? (
           <div className="key-sheet">
             <p className="key-intro">
-              資料目前只存在這台。開始同步後，這台的牌組與紀錄會上傳到你的私人空間；其他裝置輸入同一組金鑰就會同步在一起，不用註冊帳號。
+              資料目前只存在這台。開始同步後，這台的牌組與紀錄會上傳到你的私人空間；其他裝置輸入同一組金鑰就會同步在一起，不用註冊帳號。上傳哪些資料、怎麼刪除，寫在<Link to="/privacy" className="inline-link">隱私權政策</Link>。
             </p>
             <button type="button" className="btn lg" disabled={busy} onClick={() => void startNewSync()}>
               產生新金鑰並開始同步
@@ -784,12 +873,26 @@ export default function SettingsPage() {
             <ListSection footer="停止後這台的資料留著，只是不再同步；雲端那份也還在。">
               <button type="button" className="row destructive" {...softDisabled(busy, () => void stopSync())}>停止同步</button>
             </ListSection>
-            <ListSection footer="雲端上這組金鑰的資料會全部刪掉，這台的資料留著、改成只存在這台；其他裝置也會停止同步。分享出去的牌組連結不受影響，180 天後自動失效。">
+            <ListSection footer="雲端上這組金鑰的資料會全部刪掉，這台的資料留著、改成只存在這台；其他裝置也會停止同步。分享出去的牌組連結不受影響，要另外收回。">
               <button type="button" className="row destructive"
                 {...softDisabled(busy, () => void deleteCloud(currentSpace ?? '', true))}>刪除雲端資料</button>
             </ListSection>
           </div>
         )}
+      </Sheet>
+
+      <Sheet open={sharesOpen} onClose={() => setSharesOpen(false)} title="分享過的牌組"
+        start={<span />}
+        end={<button type="button" className="btn plain strong" onClick={() => setSharesOpen(false)}>完成</button>}>
+        <p className="hint">收回之後，連結就打不開了；沒收回的 {SHARE_DAYS} 天後失效。</p>
+        <ShareLinks />
+      </Sheet>
+
+      <Sheet open={trashOpen} onClose={() => setTrashOpen(false)} title="最近刪除的牌組"
+        start={<span />}
+        end={<button type="button" className="btn plain strong" onClick={() => setTrashOpen(false)}>完成</button>}>
+        <p className="hint">刪掉的牌組留 {TRASH_DAYS} 天，復原時字和複習進度都會回來；過了就救不回來。</p>
+        <DeletedDecks />
       </Sheet>
 
       <ActionSheet open={adoptChoice !== null} onClose={() => setAdoptChoice(null)}

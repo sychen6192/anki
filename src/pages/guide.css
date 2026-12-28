@@ -24,3 +24,5 @@
 /* 最後一行不要只剩一個字;粗體的詞和連結一樣不斷成兩半(「先不學 / 這個字」讀起來像兩個東西) */
 .guide-card :is(p, li) { text-wrap: pretty; }
 .guide-card b { white-space: nowrap; }
+/* 隱私權政策裡的開關:字在左、開關在右 */
+.switch-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; font-weight: 600; cursor: pointer; }

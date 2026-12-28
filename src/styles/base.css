@@ -10,6 +10,10 @@ a, button, .btn, .row, input, select, textarea, label, summary, .flashcard {
 /* 導覽用的連結長按不跳 iOS 的連結預覽,比較像 App */
 .tabbar a, a.btn, a.row, .deck-link, .nav-bar a { -webkit-touch-callout: none; }
 
+/* 設定的「文字大小」(src/lib/textSize.ts):只放大字,間距和圖示不動。寫 % 不寫 px,才會疊在瀏覽器自己的預設字級上面 */
+html[data-text="large"] { font-size: 115%; }
+html[data-text="xlarge"] { font-size: 130%; }
+
 /* scrollbar-color 會繼承:sheet、表格、條款全文這些內層捲動區一起換成淡淡的灰,不是預設的白色軌道 */
 html { -webkit-text-size-adjust: 100%; scrollbar-color: color-mix(in srgb, var(--text) 28%, transparent) transparent; }
 
@@ -89,8 +93,9 @@ html, body { overflow: hidden; overscroll-behavior: none; }
     -webkit-backdrop-filter: saturate(180%) blur(16px);
     backdrop-filter: saturate(180%) blur(16px);
   }
-  /* 導覽列不佔位置了:頁面上面讓出它的高度 */
-  .page:has(> .nav-bar) { padding-top: calc(var(--header-h) + var(--safe-top)); }
+  /* 導覽列不佔位置了:緊接著的大標題(PageHeader 一起畫的)上面讓出它的高度。
+     不用 .page:has(> .nav-bar):Firefox 121、Chrome 105 以前沒有 :has,標題會被蓋住 */
+  .nav-bar + .large-title { padding-top: calc(var(--header-h) + var(--safe-top) + 2px); }
 }
 .nav-bar-side { display: flex; align-items: center; gap: 2px; min-width: 44px; }
 .nav-bar-side.end { justify-content: flex-end; }
@@ -154,5 +159,5 @@ html, body { overflow: hidden; overscroll-behavior: none; }
   .scroller { overflow: visible; }
   .tabbar, .batch-bar, .review-actions, .update-banner, .toast { display: none !important; }
   .nav-bar { position: static !important; }
-  .page:has(> .nav-bar) { padding-top: 0; }
+  .nav-bar + .large-title { padding-top: 2px; }
 }

@@ -1,14 +1,8 @@
 import { useEffect, useState } from 'react'
 import { startOfToday } from './queue'
 import { State } from './fsrs'
+import { nextDayStart } from './stats'
 import type { CardRecord } from '../../shared/types'
-
-/** 下一個換日時間(凌晨 4 點);用日期加一天而不是加 24 小時,遇到夏令時間也對 */
-function nextDayStart(now: number): number {
-  const d = new Date(startOfToday(now))
-  d.setDate(d.getDate() + 1)
-  return d.getTime()
-}
 
 /**
  * 畫面用的「現在」。首頁的到期數、「今天」的範圍都是 render 當下算的,
@@ -31,7 +25,7 @@ export function useNow(wakeAt?: number | null): number {
     }
   }, [])
   useEffect(() => {
-    const targets = [nextDayStart(now), wakeAt].filter((t): t is number => typeof t === 'number' && t > now)
+    const targets = [nextDayStart(startOfToday(now)), wakeAt].filter((t): t is number => typeof t === 'number' && t > now)
     const at = Math.min(...targets)
     // 晚一點點再叫醒,確定已經過了那個時間點
     const id = setTimeout(() => setNow(Date.now()), Math.max(0, at - Date.now()) + 500)

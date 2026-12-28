@@ -1,21 +1,20 @@
-import { db, type Local } from '../db/db'
-import { PENDING_FOLD, readRekeyed, REKEYED, resolveRekeyed } from './space'
-import type { CardRecord, DeckRecord, NoteRecord, ReviewLogRecord, SettingRecord } from '../../shared/types'
-
-function stripDirty<T extends { dirty: 0 | 1 }>(rows: T[]): Omit<T, 'dirty'>[] {
-  return rows.map(({ dirty: _d, ...rest }) => rest)
-}
+import type { Table } from 'dexie'
+import { alignCards } from '../db/align'
+import { db, normalizeRow, withoutLocal, type Local, type LocalDeck } from '../db/db'
+import { stampAfter, stampInOrder } from '../db/stamp'
+import { PENDING_FOLD, readRekeyed, REKEYED, resetCursor, resolveRekeyed } from './space'
+import type { CardRecord, Deleted, NoteRecord, ReviewLogRecord, SettingRecord } from '../../shared/types'
 
 /** exportedAt:手機上兩步備份時拿同一個時間重新匯出一次,比對內容有沒有變(見設定頁) */
 export async function exportBackup(exportedAt = Date.now()): Promise<string> {
   return JSON.stringify({
     version: 1,
     exported_at: exportedAt,
-    decks: stripDirty(await db.decks.toArray()),
-    notes: stripDirty(await db.notes.toArray()),
-    cards: stripDirty(await db.cards.toArray()),
-    review_logs: stripDirty(await db.review_logs.toArray()),
-    settings: stripDirty(await db.settings.toArray()),
+    decks: withoutLocal(await db.decks.toArray()),
+    notes: withoutLocal(await db.notes.toArray()),
+    cards: withoutLocal(await db.cards.toArray()),
+    review_logs: withoutLocal(await db.review_logs.toArray()),
+    settings: withoutLocal(await db.settings.toArray()),
   })
 }
 
@@ -82,28 +81,44 @@ export function describeBackup(json: string): BackupSummary {
 
 export async function importBackup(json: string): Promise<void> {
   const data = parseBackup(json)
-  const now = Date.now()
-  // Restore-wins: 還原是災難復原的最後手段,必須贏過雲端與其他裝置既有的資料——
-  // 即使雲端那筆的 updated_at 比備份檔內容新(包含墓碑/刪除)。所以把每一列的
-  // updated_at 重新蓋成「現在」,讓下次同步的 LWW 判定還原內容嚴格較新而覆蓋雲端。
-  // review_logs 是不可變事件(以 id 冪等去重,不走 LWW),不重蓋時間戳。
-  const withDirty = (r: object) => ({ ...r, dirty: 1 as const, updated_at: now })
-  const withDirtyOnly = (r: object) => ({ ...r, dirty: 1 as const })
-  // 舊備份(pitch-accent 功能之前匯出)的 note 沒有 accent 欄,匯入時補成 ''
-  // 以符合 NoteRecord.accent 的必填 string 型別(見 design spec:匯入舊備份缺 accent 時補 '')。
-  const withDirtyNote = (r: { accent?: string }) => ({ ...r, accent: r.accent ?? '', dirty: 1 as const, updated_at: now })
-  // 同理,suspended 之前匯出的備份沒這欄,補 0(學習中)
-  const withDirtyCard = (r: { suspended?: number }) => ({ ...r, suspended: r.suspended ?? 0, dirty: 1 as const, updated_at: now })
+  // 舊備份、手動改過的檔案可能沒有時間:當成最舊的
+  const stampOf = (r: Record<string, unknown>) => (
+    typeof r.updated_at === 'number' && Number.isFinite(r.updated_at) ? r.updated_at : 0)
   // parseBackup 已擋掉最容易出事的情況(不是陣列、缺 id、new_per_day 不是數字);
   // 其餘欄位沿用備份檔內容,這裡的 as 是把驗證過的資料交回原本的型別。
   const as = <T>(rows: unknown[]) => rows as T[]
   await db.transaction('rw', [db.decks, db.notes, db.cards, db.review_logs, db.settings, db.meta], async () => {
-    await db.decks.clear(); await db.decks.bulkAdd(as<Local<DeckRecord>>(data.decks.map(withDirty)))
-    await db.notes.clear(); await db.notes.bulkAdd(as<Local<NoteRecord>>(data.notes.map(withDirtyNote)))
-    await db.cards.clear(); await db.cards.bulkAdd(as<Local<CardRecord>>(data.cards.map(withDirtyCard)))
-    await db.review_logs.clear(); await db.review_logs.bulkAdd(as<Local<ReviewLogRecord>>(data.review_logs.map(withDirtyOnly)))
-    await db.settings.clear(); await db.settings.bulkAdd(as<Local<SettingRecord>>(data.settings.map(withDirty)))
-    await db.meta.delete('sync_cursor') // 下次同步全量重拉,restore-wins 讓還原內容覆蓋雲端與其他裝置
+    // Restore-wins: 還原是災難復原的最後手段,必須贏過雲端與其他裝置既有的資料——
+    // 即使雲端那筆的 updated_at 比備份檔內容新(包含墓碑/刪除)。所以把每一列的
+    // updated_at 重新蓋成「現在」,讓下次同步的 LWW 判定還原內容嚴格較新而覆蓋雲端。
+    // review_logs 是不可變事件(以 id 冪等去重,不走 LWW),不重蓋時間戳。
+    const t = Date.now()
+    /**
+     * 這台的同一筆(同步過就是雲端那筆)可能帶著比現在還晚的時間(別台的時鐘快),要比它晚。一筆一筆各自比:
+     * 拿全部裡最晚的去蓋,只要有一筆的時間跑到幾年後,還原回來的每一筆都跟著過去,還沒更新的裝置之後怎麼改都輸
+     */
+    const stamper = async (table: Table) => {
+      const local = new Map((await table.toArray() as { id: string; updated_at: number }[]).map((r) => [r.id, r]))
+      return (r: Record<string, unknown>, at = t) =>
+        ({ ...r, dirty: 1 as const, updated_at: stampAfter([local.get(r.id as string)], at) })
+    }
+    const [deck, note, card, setting] = await Promise.all([db.decks, db.notes, db.cards, db.settings].map(stamper))
+    // 備份當時就刪掉的不是今天刪的,不該出現在「最近刪除的牌組」:字都記成個別刪掉的(見 repo.ts 的 notesDeletedWith)
+    const decks = as<LocalDeck>(data.decks.map((r) => deck({ ...r, deleted: r.deleted ? 2 : 0 })))
+    // 舊備份沒有後來才加的欄位(重音、已會/先不學…):補上預設值。缺了不只是顯示的問題 ——
+    // 少一格的卡片不在索引裡,佇列會看不到它(見 db.ts 的 normalizeRow)。字維持原本的先後
+    const notes = as<Local<NoteRecord>>([...data.notes].sort((a, b) => stampOf(a) - stampOf(b))
+      .map((r, i) => normalizeRow('notes', note({ ...r, deleted: r.deleted ? 1 : 0 }, t + i))))
+    const cards = as<Local<CardRecord>>(data.cards.map((r) => normalizeRow('cards', card(r))))
+    // 舊版留下的備份裡,卡片可能不在字的那一副(見 align.ts)
+    const aligned = new Map(alignCards(notes, cards).map((c) => [c.id, c]))
+    await db.decks.clear(); await db.decks.bulkAdd(decks)
+    await db.notes.clear(); await db.notes.bulkAdd(notes)
+    await db.cards.clear(); await db.cards.bulkAdd(cards.map((c) => aligned.get(c.id) ?? c))
+    await db.review_logs.clear()
+    await db.review_logs.bulkAdd(as<Local<ReviewLogRecord>>(data.review_logs.map((r) => ({ ...r, dirty: 1 as const }))))
+    await db.settings.clear(); await db.settings.bulkAdd(as<Local<SettingRecord>>(data.settings.map((r) => setting(r))))
+    await resetCursor() // 下次同步全量重拉,restore-wins 讓還原內容覆蓋雲端與其他裝置
     await db.meta.delete(REKEYED) // 之前換過的 id 跟這份備份無關;還原後的同步撞到別的空間會重新記
     await db.meta.delete(PENDING_FOLD) // 還原成備份的樣子,不再去併之前合併時記下的牌組
   })
@@ -113,6 +128,7 @@ export async function importBackup(json: string): Promise<void> {
  * 同步中還原備份的第二步:還原後同步一次(備份推上去,雲端有、備份沒有的也會被拉回來),
  * 再把「備份裡沒有的」牌組、字、卡片標成刪除,下一次同步推上去 ——
  * 還原完的樣子才會跟備份一樣,而不是「備份 + 之後新增的東西」。回傳標成刪除的列數。
+ * 整副刪掉的牌組,30 天內可以從「最近刪除的牌組」救回來(記號和刪牌組一樣,見 repo.ts 的 softDeleteDeck)。
  * 備份來自別的空間時,同步會把它的列換成新 id(見 space.ts rekeyConflicts),換過的也算備份裡的。
  */
 export async function pruneToBackup(json: string): Promise<number> {
@@ -124,15 +140,17 @@ export async function pruneToBackup(json: string): Promise<number> {
     return latest === id ? [id] : [id, latest]
   }))
   const keep = { decks: idsOf(data.decks), notes: idsOf(data.notes), cards: idsOf(data.cards) }
-  const now = Date.now()
-  let pruned = 0
-  await db.transaction('rw', [db.decks, db.notes, db.cards], async () => {
-    const tables = [[db.decks, keep.decks], [db.notes, keep.notes], [db.cards, keep.cards]] as const
-    for (const [table, ids] of tables) {
-      const extra = await (table as typeof db.decks).filter((r) => !r.deleted && !ids.has(r.id)).primaryKeys()
-      for (const id of extra) await (table as typeof db.decks).update(id, { deleted: 1, updated_at: now, dirty: 1 })
-      pruned += extra.length
-    }
+  return db.transaction('rw', [db.decks, db.notes, db.cards], async () => {
+    const extraOf = async <T extends { id: string; deleted: Deleted }>(table: Table<T, string>, ids: Set<string>) =>
+      (await table.toArray()).filter((r) => !r.deleted && !ids.has(r.id))
+    const decks = await extraOf<LocalDeck>(db.decks, keep.decks)
+    const notes = await extraOf<Local<NoteRecord>>(db.notes, keep.notes)
+    const cards = await extraOf<Local<CardRecord>>(db.cards, keep.cards)
+    const t = stampAfter(decks)
+    const goneDecks = new Set(decks.map((d) => d.id))
+    await db.decks.bulkPut(decks.map((d) => ({ ...d, deleted: 2, updated_at: t, dirty: 1 })))
+    await db.notes.bulkPut(stampInOrder(notes, t).map((n) => ({ ...n, deleted: goneDecks.has(n.deck_id) ? 2 : 1, dirty: 1 })))
+    await db.cards.bulkPut(cards.map((c) => ({ ...c, deleted: 1, updated_at: stampAfter([c], t), dirty: 1 })))
+    return decks.length + notes.length + cards.length
   })
-  return pruned
 }

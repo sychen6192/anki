@@ -35,6 +35,12 @@ export async function lookupAccents(
   return out
 }
 
+/** 查完之後怎麼說(匯入的結果、牌組頁的「自動標註重音」) */
+export const annotatedText = (filled: number, missed: number): string => {
+  if (filled === 0) return `字典裡查不到這 ${missed} 個字的重音`
+  return `自動補上 ${filled} 個字的重音${missed > 0 ? `（${missed} 個查不到）` : ''}`
+}
+
 /** 對 accent 為空的列批次查詢並回填(回傳新物件,不 mutate 輸入)。 */
 export async function fillMissingAccents<T extends { expression: string; reading: string; accent: string }>(
   rows: T[], fetchFn: typeof fetch = fetch,

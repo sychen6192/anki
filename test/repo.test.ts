@@ -5,7 +5,7 @@ import {
   createDeck, updateDeck, softDeleteDeck,
   createNote, createNotes, updateNote, softDeleteNote, applyReview, undoReview,
   enableReverseCards, moveNote, setNoteSuspended, setNotesSuspended, restoreCardsSuspended,
-  restoreNote, setNotesSuspendedUndoable, StaleCardError,
+  restoreNote, setNotesSuspendedUndoable, StaleCardError, deletedDecks, restoreDeck,
 } from '../src/db/repo'
 import { rate } from '../src/lib/fsrs'
 
@@ -32,12 +32,80 @@ describe('deck', () => {
     expect(row.updated_at).toBeGreaterThan(before)
   })
 
+  it('刪掉的牌組救得回來:字、卡片、進度、先後都照舊;之前就個別刪掉的不會跟著回來', async () => {
+    const deck = await createDeck('A')
+    const [a, b, c] = await createNotes(deck.id, ['一', '二', '三'].map((expression) => (
+      { expression, reading: '', meaning: 'm', reversed: true, accent: '' })))
+    await softDeleteNote(b.id)
+    await updateNote(c.id, { reversed: false })
+    const card = (await db.cards.where('note_id').equals(a.id).toArray()).find((x) => x.direction === 'forward')!
+    await db.cards.update(card.id, { reps: 7, state: 2 })
+    await softDeleteDeck(deck.id)
+    expect(await deletedDecks()).toEqual([expect.objectContaining({ id: deck.id, name: 'A', words: 2 })])
+
+    expect(await restoreDeck(deck.id)).toBe(2)
+    expect((await db.decks.get(deck.id))!.deleted).toBe(0)
+    const alive = (await db.notes.toArray()).filter((n) => !n.deleted).sort((x, y) => x.updated_at - y.updated_at)
+    expect(alive.map((n) => n.expression)).toEqual(['一', '三'])
+    const cards = (await db.cards.toArray()).filter((x) => !x.deleted)
+    expect(cards.map((x) => [x.note_id, x.direction]).sort()).toEqual([[a.id, 'forward'], [a.id, 'reverse'], [c.id, 'forward']].sort())
+    expect(cards.find((x) => x.id === card.id)).toMatchObject({ reps: 7, state: 2 })
+    expect(await deletedDecks()).toEqual([])
+    expect(await restoreDeck(deck.id)).toBe(0) // 已經回來了,再按一次不動
+  })
+
+  it('剛匯入就刪:每一列的時間都比原本新,同步時墓碑才贏得過;復原又比墓碑新', async () => {
+    const deck = await createDeck('A')
+    const notes = await createNotes(deck.id, Array.from({ length: 50 }, (_, i) => (
+      { expression: `字${i}`, reading: '', meaning: 'm', reversed: false, accent: '' })))
+    const before = new Map(notes.map((n) => [n.id, n.updated_at]))
+    await softDeleteDeck(deck.id)
+    const dead = new Map((await db.notes.toArray()).map((n) => [n.id, n.updated_at]))
+    for (const [id, t] of dead) expect(t).toBeGreaterThan(before.get(id)!)
+    expect(await restoreDeck(deck.id)).toBe(50)
+    for (const n of await db.notes.toArray()) expect(n.updated_at).toBeGreaterThan(dead.get(n.id)!)
+  })
+
+  it('兩台各自開過反向卡(整理掉一張)的字:復原牌組只回來一張', async () => {
+    const deck = await createDeck('A')
+    const note = await createNote(deck.id, { expression: '猫', reading: '', meaning: '貓', reversed: true, accent: '' })
+    const rev = (await db.cards.where('note_id').equals(note.id).toArray()).find((c) => c.direction === 'reverse')!
+    await db.cards.add({ ...rev, id: 'twin', deleted: 1, updated_at: rev.updated_at - 5000 })
+    await softDeleteDeck(deck.id)
+    await restoreDeck(deck.id)
+    const alive = (await db.cards.toArray()).filter((c) => !c.deleted)
+    expect(alive.map((c) => c.direction).sort()).toEqual(['forward', 'reverse'])
+    expect(alive.map((c) => c.id)).not.toContain('twin')
+  })
+
+  it('同一個方向有兩張刪掉的卡:復原的是背過的那張,不是 id 小的那張', async () => {
+    const deck = await createDeck('A')
+    const note = await createNote(deck.id, { expression: '猫', reading: '', meaning: '貓', reversed: true, accent: '' })
+    const rev = (await db.cards.where('note_id').equals(note.id).toArray()).find((c) => c.direction === 'reverse')!
+    await db.cards.update(rev.id, { reps: 5, state: 2 })
+    await db.cards.add({ ...rev, id: '0-twin', deleted: 1 }) // 排在前面,但沒背過
+    await softDeleteNote(note.id)
+    await restoreNote(note.id)
+    const alive = (await db.cards.toArray()).filter((c) => !c.deleted && c.direction === 'reverse')
+    expect(alive).toMatchObject([{ id: rev.id, reps: 5 }])
+  })
+
+  it('最近刪除的牌組:超過 30 天、沒有字、內容已經被清掉的不列', async () => {
+    const day = 86400_000
+    const old = await createDeck('舊'); const empty = await createDeck('空'); const blank = await createDeck('清掉內容'); const fresh = await createDeck('新')
+    for (const d of [old, blank, fresh]) await createNote(d.id, { expression: '猫', reading: '', meaning: '貓', reversed: false, accent: '' })
+    for (const d of [old, empty, blank, fresh]) await softDeleteDeck(d.id)
+    await db.decks.update(old.id, { updated_at: Date.now() - 30 * day - 1000 })
+    await db.notes.where('deck_id').equals(blank.id).modify({ expression: '', meaning: '' })
+    expect((await deletedDecks()).map((d) => d.name)).toEqual(['新'])
+  })
+
   it('softDeleteDeck 連帶墓碑 notes 與 cards', async () => {
     const deck = await createDeck('A')
     await createNote(deck.id, { expression: '猫', reading: 'ねこ', meaning: '貓', reversed: true, accent: '' })
     await softDeleteDeck(deck.id)
-    expect((await db.decks.get(deck.id))!.deleted).toBe(1)
-    for (const n of await db.notes.toArray()) expect(n.deleted).toBe(1)
+    expect((await db.decks.get(deck.id))!.deleted).toBe(2)
+    for (const n of await db.notes.toArray()) expect(n.deleted).toBe(2)
     for (const c of await db.cards.toArray()) expect(c.deleted).toBe(1)
   })
 })
@@ -419,11 +487,11 @@ describe('restoreNote(刪除後的復原)', () => {
     for (const c of cards) expect(c.deleted).toBe(0)
   })
 
-  it('之前就刪掉的卡(不是這次一起刪的)維持刪除;沒刪的筆記不動', async () => {
+  it('之前關掉的反向卡(不是這次一起刪的)維持關掉;沒刪的筆記不動', async () => {
     const deck = await createDeck('A')
     const note = await createNote(deck.id, word)
     const rev = (await db.cards.where('note_id').equals(note.id).toArray()).find((c) => c.direction === 'reverse')!
-    await db.cards.update(rev.id, { deleted: 1, updated_at: 1 })
+    await updateNote(note.id, { reversed: false })
     await softDeleteNote(note.id)
     await restoreNote(note.id)
     expect((await db.cards.get(rev.id))!.deleted).toBe(1)

@@ -4,6 +4,8 @@
  * 不再直接讀 prefers-color-scheme(兩邊都認會打架)。
  */
 
+import { readLocal, writeLocal } from './localStore'
+
 export type ThemePref = 'system' | 'light' | 'dark'
 
 const KEY = 'theme'
@@ -11,7 +13,7 @@ const KEY = 'theme'
 const BG = { light: '#f2f2f7', dark: '#000000' } as const
 
 export function getThemePref(): ThemePref {
-  const v = localStorage.getItem(KEY)
+  const v = readLocal(KEY)
   return v === 'light' || v === 'dark' ? v : 'system'
 }
 
@@ -33,8 +35,7 @@ function apply(pref: ThemePref): void {
 }
 
 export function setThemePref(pref: ThemePref): void {
-  if (pref === 'system') localStorage.removeItem(KEY)
-  else localStorage.setItem(KEY, pref)
+  writeLocal(KEY, pref === 'system' ? null : pref)
   apply(pref)
 }
 

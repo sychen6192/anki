@@ -40,6 +40,7 @@ describe('errorText(同步以外的錯誤)', () => {
     expect(errorText(new TypeError('Failed to fetch'))).toBe('連不上伺服器，確認網路後再試一次')
     expect(errorText(new TypeError('Load failed'))).toBe('連不上伺服器，確認網路後再試一次')
     expect(errorText(new Error('分享的牌組不存在'))).toBe('分享的牌組不存在')
+    expect(errorText(new DOMException('The requested file could not be read', 'NotReadableError'))).toMatch(/^讀不到這個檔案/)
     expect(errorText('oops')).toBe('oops')
   })
 })
@@ -48,6 +49,7 @@ describe('金鑰、刪除與限流的訊息', () => {
   it('舊版自訂金鑰開不了空間、被限流:講人話,並說資料還在', () => {
     expect(humanizeSyncError('push failed: 400 (invalid space)')).toMatch(/舊版自訂.*換一組新的.*資料都還在這台/)
     expect(humanizeSyncError('pull failed: 429 (too many requests)')).toMatch(/太頻繁.*資料都還在這台/)
+    expect(humanizeSyncError('push failed: 429 (daily limit)')).toMatch(/今天.*到上限.*明天會自動再試.*資料都還在這台/)
     expect(humanizeSyncError('push failed: 400 (missing space)')).toContain('代碼 400')
   })
 

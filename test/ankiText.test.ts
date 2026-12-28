@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { stripAnkiHtml, splitFurigana } from '../src/lib/ankiText'
+import { ankiLines, stripAnkiHtml, splitFurigana } from '../src/lib/ankiText'
 
 describe('stripAnkiHtml', () => {
   it('去掉一般標籤但保留文字', () => {
@@ -49,6 +49,18 @@ describe('stripAnkiHtml', () => {
   it('空字串安全', () => {
     expect(stripAnkiHtml('')).toBe('')
   })
+})
+
+// 牌組檔案常常是網路上別人分享的:寫壞的(少了結尾)、或整篇文章塞在一格,都不能讓整頁卡住
+describe('很長、又對不上的內容', () => {
+  const long = (piece: string) => piece.repeat(Math.ceil(20_000 / piece.length))
+  it.each(['{{c1::', '{{c1::字::', '[', '漢[あ', '[sound:', '<', '<rt>', '<style>', '漢'])('一直重複的「%s」', (piece) => {
+    const start = performance.now()
+    stripAnkiHtml(long(piece))
+    ankiLines(long(piece))
+    splitFurigana(long(piece))
+    expect(performance.now() - start).toBeLessThan(3000)
+  }, 10_000)
 })
 
 describe('splitFurigana', () => {

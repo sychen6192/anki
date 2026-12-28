@@ -81,6 +81,23 @@ export function rate(card: CardRecord, rating: RatingValue, now = Date.now()):
 }
 
 /**
+ * Anki 的舊排程(SM-2)只有間隔和倍率,換成 FSRS 的記憶狀態。和 Anki 自己切換到 FSRS 時同一個公式
+ * (fsrs-rs 的 memory_state_from_sm2):穩定度就是現在的間隔,難度取「準時複習、答普通,間隔剛好乘上原本的倍率」的那個值
+ */
+export function fromSm2(interval: number, ease: number): Pick<FsrsFields, 'stability' | 'difficulty'> {
+  const { w } = f.parameters
+  const growth = Math.exp(w[8]) * interval ** -w[9] * Math.expm1(0.1 * w[10])
+  return { stability: interval, difficulty: Math.min(10, Math.max(1, 11 - (ease - 1) / growth)) }
+}
+
+/**
+ * 一直維持每天幾個新字的話,一個月後每天大約要背幾張(新字加複習),取到十位。
+ * 拿這裡的排程、預設參數模擬出來的(見 test/fsrs.test.ts):每天 5 個 → 21 張,10 個 → 46 張,20 個 → 91 張,30 個 → 138 張。
+ * 沒背過的人想不到會有這麼多,選每天幾個時要告訴他
+ */
+export const cardsPerDayInAMonth = (newPerDay: number): number => Math.round((newPerDay * 4.5) / 10) * 10
+
+/**
  * 這張卡照「普通」一路答下去,今天還要答幾次:到期的複習卡 1 次;新卡與學習中的卡是學習步驟還剩幾步
  * (預設 1 分、10 分:新卡 2 次),重學是重學步驟還剩幾步。複習畫面的進度條用它估「還剩多少」——
  * 只數張數的話,學習中的卡答完一步還會回來,進度看起來就停住了。

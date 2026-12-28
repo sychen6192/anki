@@ -162,8 +162,11 @@ function assembleQueue(groups: QueueGroup[], now: number, extraNew = 0): QueueRe
   let extraLeft = Math.max(0, extraNew - overLimit)
   const news: CardRecord[] = []
   for (const g of groups) {
+    // 照建立順序(近似 Anki):新卡的 due 就是建立時間,一直到第一次複習都不會變。
+    // 不看 updated_at:復原評分、先不學再恢復都會推進它(LWW 傳播用),那個字會被擠到最後面。
+    // 同一毫秒的照 id,和索引的順序一致 —— 複習畫面只從索引拿前幾張新卡(queries.ts 的 queueCandidates)
     const fresh = g.cards.filter((c) => isActive(c) && c.state === State.New)
-      .sort((a, b) => a.updated_at - b.updated_at) // 建立時間即初始 updated_at;近似 Anki 的建立順序
+      .sort((a, b) => a.due - b.due || (a.id < b.id ? -1 : 1))
     const remaining = Math.max(0, g.newPerDay - countTodayNew(g.logs, now))
     const extra = Math.min(extraLeft, Math.max(0, fresh.length - remaining))
     extraLeft -= extra

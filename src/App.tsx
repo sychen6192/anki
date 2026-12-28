@@ -1,5 +1,9 @@
-import { Suspense, useEffect } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { BrowserRouter, Link, Route, Routes, useLocation } from 'react-router-dom'
+import { db } from './db/db'
+import { setupBadge } from './lib/badge'
+import { setupReminder } from './lib/reminder'
+import { keepStorage, StorageBlockedError } from './lib/storage'
 import { setupAutoSync } from './lib/sync'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { Loading } from './components/Loading'
@@ -18,29 +22,35 @@ import Review from './pages/Review'
 // 免得每天開 app 都得先下載一份用不到的東西。
 const loadDeckDetail = () => import('./pages/DeckDetail')
 const loadImportPage = () => import('./pages/ImportPage')
+const loadSearchPage = () => import('./pages/SearchPage')
 const loadStatsPage = () => import('./pages/StatsPage')
 const loadSettingsPage = () => import('./pages/SettingsPage')
 const loadGuidePage = () => import('./pages/GuidePage')
 const loadLicensesPage = () => import('./pages/LicensesPage')
+const loadPrivacyPage = () => import('./pages/PrivacyPage')
+const loadTermsPage = () => import('./pages/TermsPage')
 
 const DeckDetail = lazyRoute(loadDeckDetail)
 const ImportPage = lazyRoute(loadImportPage)
+const SearchPage = lazyRoute(loadSearchPage)
 const StatsPage = lazyRoute(loadStatsPage)
 const SettingsPage = lazyRoute(loadSettingsPage)
 const GuidePage = lazyRoute(loadGuidePage)
 const LicensesPage = lazyRoute(loadLicensesPage)
+const PrivacyPage = lazyRoute(loadPrivacyPage)
+const TermsPage = lazyRoute(loadTermsPage)
 
 // 三個分頁:每天用的「牌組」、偶爾看的「統計」、很少動的「設定」。
 // 匯入從「牌組」右上的 + 進去,說明在設定裡 —— 一年用幾次的東西不佔分頁
 const TABS: Tab[] = [
   {
     to: '/', label: '牌組', icon: <DecksIcon />,
-    match: (p) => p === '/' || p.startsWith('/deck/') || p.startsWith('/import'),
+    match: (p) => p === '/' || ['/deck/', '/import', '/search'].some((r) => p.startsWith(r)),
   },
   { to: '/stats', label: '統計', icon: <ChartIcon />, match: (p) => p.startsWith('/stats'), prefetch: loadStatsPage },
   {
     to: '/settings', label: '設定', icon: <GearIcon />,
-    match: (p) => p.startsWith('/settings') || p.startsWith('/guide') || p.startsWith('/licenses'),
+    match: (p) => ['/settings', '/guide', '/licenses', '/privacy', '/terms'].some((r) => p.startsWith(r)),
     prefetch: loadSettingsPage,
   },
 ]
@@ -57,6 +67,19 @@ function NotFound() {
     </>
   )
 }
+
+/**
+ * 資料庫打不開時,useLiveQuery 不會報錯(Dexie 把它當成「等一下會再打開」),每一頁都停在「載入中」。
+ * 所以自己開一次,開不了就交給錯誤畫面講原因
+ */
+function DatabaseCheck() {
+  const [error, setError] = useState<StorageBlockedError | null>(null)
+  useEffect(() => { db.open().catch((e: unknown) => setError(new StorageBlockedError(String(e)))) }, [])
+  if (error !== null) throw error
+  return null
+}
+/** 只有文字、不碰資料庫的頁面:瀏覽器擋下網站資料時照樣看得到(商店、使用者會直接連到隱私權政策) */
+const STATIC_PAGES = ['/guide', '/licenses', '/privacy', '/terms']
 
 /** 換頁時回到頂端(BrowserRouter 不會自己做,新頁面會停在上一頁的捲動位置) */
 function ScrollToTop() {
@@ -136,16 +159,20 @@ function Shell() {
           {/* 換網址就收掉錯誤畫面:出錯後點分頁列換頁就重新來過(不然錯誤畫面會一直留著,設定頁的修復工具也到不了)。
               不當 key 用:複習完一副按「繼續複習其他牌組」只是換網址,復原紀錄要留著 */}
           <ErrorBoundary resetKey={pathname}>
+            {!STATIC_PAGES.includes(pathname) && <DatabaseCheck />}
             <Suspense fallback={<Loading />}>
               <Routes>
                 <Route path="/" element={<DeckList />} />
                 <Route path="/deck/:deckId" element={<DeckDetail />} />
                 <Route path="/review/:deckId" element={<Review />} />
                 <Route path="/import" element={<ImportPage />} />
+                <Route path="/search" element={<SearchPage />} />
                 <Route path="/stats" element={<StatsPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="/guide" element={<GuidePage />} />
                 <Route path="/licenses" element={<LicensesPage />} />
+                <Route path="/privacy" element={<PrivacyPage />} />
+                <Route path="/terms" element={<TermsPage />} />
                 <Route path="*" element={<NotFound />} />
               </Routes>
             </Suspense>
@@ -160,8 +187,12 @@ function Shell() {
 export default function App() {
   useEffect(() => {
     setupAutoSync()
+    setupBadge()
+    setupReminder()
+    // 有東西了才請瀏覽器留著(只是路過看看的人不必);第一次建好牌組的人,下次打開或開始複習時再請(Review.tsx)
+    void db.decks.count().then((n) => { if (n > 0) void keepStorage() }, () => {})
     // 開場閒下來後先把其他頁面抓回來,點分頁就不用等網路
-    prefetchRoutes([loadDeckDetail, loadImportPage, loadStatsPage, loadSettingsPage, loadGuidePage])
+    prefetchRoutes([loadDeckDetail, loadImportPage, loadSearchPage, loadStatsPage, loadSettingsPage, loadGuidePage])
   }, [])
   return (
     <BrowserRouter>

@@ -56,6 +56,17 @@ describe('/api/accent/lookup', () => {
     expect(await res.json()).toEqual({ results: ['2'] })
   })
 
+  // migrations/0009:已經上線的字典也要修到
+  it('假名的これ/それ是代名詞的重音,帶詞性註記的字查得到,不會拿到同音字的', async () => {
+    await seed([['他聞', 'たぶん', '0']])
+    const res = await lookup([
+      { expression: 'これ', reading: 'これ' }, { expression: 'ここ', reading: 'ここ' },
+      { expression: '多分', reading: 'たぶん' }, { expression: 'たぶん', reading: 'たぶん' },
+      { expression: '五分', reading: 'ごふん' }, { expression: '一緒に', reading: 'いっしょに' },
+    ])
+    expect(await res.json()).toEqual({ results: ['0', '0', '0,1', '1', '1', '0'] })
+  })
+
   it('items 非陣列 / 空 / 超過 200 / 元素缺欄位 → 400', async () => {
     expect((await lookup('nope')).status).toBe(400)
     expect((await lookup([])).status).toBe(400)

@@ -38,7 +38,7 @@
 /* safe center:放不下時從左邊開始排,最舊那幾週才捲得到,不會被裁掉(一打開由 StatsPage 捲到最右邊的這週) */
 .heatmap { display: flex; gap: 3px; justify-content: safe center; padding: 2px 0; overflow-x: auto; }
 .heat-week { display: flex; flex-direction: column; gap: 3px; }
-.heat-month { height: 13px; width: 13px; font-size: var(--fs-caption2); line-height: 1.2; color: var(--text-2); white-space: nowrap; overflow: visible; }
+.heat-month { height: calc(1.2em - .2px); width: 13px; font-size: var(--fs-caption2); line-height: 1.2; color: var(--text-2); white-space: nowrap; overflow: visible; }
 .heat-cell { width: 13px; height: 13px; border-radius: 3.5px; background: var(--fill); }
 .heat-cell.pad { visibility: hidden; }
 .heat-legend { display: flex; align-items: center; justify-content: flex-end; gap: 4px; font-size: var(--fs-caption); color: var(--text-2); }
@@ -114,3 +114,13 @@
   /* 刻度線被換成全黑的 CanvasText 會比長條還搶眼 */
   .bars-grid span { border-top-color: GrayText; }
 }
+
+/* 常忘的字:列貼齊卡片左右緣,分隔線從字的起點開始(和 .list 一樣) */
+.hard-words { list-style: none; padding: 0; margin: -6px -16px 0; }
+.hard-words li + li .row::before {
+  content: ''; position: absolute; top: 0; right: 0; left: 16px; border-top: 0.5px solid var(--separator);
+}
+.hard-words .row:focus-visible { outline-offset: -2px; border-radius: var(--radius); }
+.hard-word { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; font-size: var(--fs-headline); font-weight: 600; overflow-wrap: anywhere; }
+.hard-word small { font-size: var(--fs-subhead); font-weight: 400; color: var(--text-2); }
+.hard-more { align-self: center; margin: -4px 0; }
